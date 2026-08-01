@@ -1,0 +1,363 @@
+# 第一阶段输出契约
+
+## 目录
+
+1. 通用规则
+2. `api_match.json`
+3. `api_info.json`
+4. `communication_model.md`
+5. `auth_setup.md`
+
+## 1. 通用规则
+
+- 第一阶段只发布四个文件，不创建额外交接文件。
+- `api_match.json` 只负责资源图与拓扑选择，不保存 API 研究、运行时协议或可行性审计。
+- `api_info.json` 保存机器可读 API、认证、状态、ACK、恢复、清理、证据与可行性契约。
+- `communication_model.md` 保存面向工程实现的完整行为模型。
+- `auth_setup.md` 只保存人工配置步骤。
+- 资源关系只允许 `contains`；`belongs_to`、Carrier、ACK、去重和 cleanup 都不是关系。
+- 不使用 `source_id` 或 `source_ids`。资料直接保存在 `api_info.json.analysis.sources`。
+- `api_info.json` 是受控的 living artifact：API Acquisition Agent 创建 evidence/catalog，Topology Model Agent 写 selected runtime slice，Credential Agent 写 auth、bootstrap 和最终 feasibility。
+- `communication_model.md` 由 Topology Model Agent 创建，Credential Agent 只完成认证章节及其直接引用。
+
+## 2. `api_match.json`
+
+### 2.1 定位
+
+该文件是平台资源抽象图和确定性拓扑匹配器的专用输入/输出文件，只保留：
+
+1. 平台名称；
+2. 当前平台 API 版本中全部一等资源的抽象与角色属性；
+3. 全部已验证的直接 `contains` 关系及其已知能力；
+4. 唯一的匹配结果 `topology_match`。
+
+资源和关系的收录由平台 API 事实决定，不由选中拓扑决定。算法从完整图中推导可行拓扑子图；未被选中的节点和边继续保留。
+
+不得写入 discovery、sources、认证、bootstrap、communication instance、state
+transitions、capabilities、strict audits、feasibility、discrepancies 或其他运行时信息。
+
+### 2.2 完整结构
+
+```json
+{
+  "schema_version": "2.1",
+  "platform": "feishu",
+  "resource_inventory": [
+    {
+      "resource": "chat",
+      "role_traits": ["scope"],
+      "operations": ["send_message", "list_messages", "get_message"]
+    },
+    {
+      "resource": "message",
+      "role_traits": ["carrier"],
+      "stable_id": true,
+      "operations": ["send_message", "list_messages", "get_message"],
+      "carrier_operations": {
+        "create": ["send_message"],
+        "list": ["list_messages"],
+        "get": ["get_message"]
+      },
+      "carrier_fields": [
+        {
+          "path": "body.content.text",
+          "logical_fields": ["payload", "agent_id", "direction"],
+          "write_operations": ["send_message"],
+          "read_operations": ["list_messages", "get_message"]
+        }
+      ]
+    },
+    {
+      "resource": "user",
+      "role_traits": [],
+      "operations": ["list_users", "get_user"]
+    }
+  ],
+  "relations": [
+    {
+      "from": "chat",
+      "to": "message",
+      "type": "contains",
+      "operation_keys": ["send_message", "list_messages", "get_message"],
+      "capabilities": ["create_child", "list_children", "direct_get"]
+    }
+  ],
+  "topology_match": {
+    "topology": "listener_carrier",
+    "candidate_mappings": [
+      {
+        "listener_root": "chat",
+        "carrier": "message",
+        "carrier_field_mappings": [
+          {
+            "platform_field": "body.content.text",
+            "logical_fields": ["agent_id", "direction", "payload"],
+            "write_operations": ["send_message"],
+            "read_operations": ["get_message", "list_messages"]
+          }
+        ]
+      }
+    ],
+    "blockers": [],
+    "generated_by": "deterministic_topology_matcher"
+  }
+}
+```
+
+### 2.3 资源节点
+
+所有资源只允许以下字段：
+
+| 字段 | 含义 |
+|---|---|
+| `resource` | 平台资源的规范名称 |
+| `role_traits` | `scope`、`container`、`carrier` 中实际具备的全部属性；允许空数组和多角色 |
+| `operations` | 当前资源在建图中已识别的 operation keys，而不只是选中拓扑使用的 operation |
+| `stable_id` | Carrier 是否具有可稳定读取的 ID；只对 Carrier 必需，可以为 `false` |
+| `carrier_operations` | Carrier 已证实的 create/list/get operation 分组；只对 Carrier 存在，各组允许为空 |
+| `carrier_fields` | 实际承载内容的平台字段；只对 Carrier 存在 |
+
+`carrier_fields` 中每项直接保存实际映射：
+
+- `path`：平台 request/response 中的真实字段路径；
+- `logical_fields`：该物理字段承载的 `payload`、`agent_id`、`direction`；
+- `write_operations`：能够写该字段的 operation；
+- `read_operations`：能够返回该字段的 list/get operation。
+
+同一逻辑内容的 request path 与 response path 不同时，分别记录 write-only 与 read-only
+字段；未使用的一侧写空数组。Matcher 对字段组合做聚合闭包，不要求单个物理路径同时
+可读可写，但每个字段至少被一个读或写 operation 使用。
+
+不要把完整 OpenAPI schema、权限、容量、分页、删除、来源或认证事实复制到资源节点；这些内容属于 `api_info.json`。
+
+当前不能参与四种拓扑的一等资源仍必须保留，并使用 `role_traits: []`。资源只要存在真实承载字段即可标记 `carrier`；create/list/get 闭包不完整时如实使用空数组，交给 Matcher 判定失败，不得删除该资源或伪造能力。
+
+### 2.4 关系
+
+`relations` 保存全部已经验证的直接包含关系，而不只是选中拓扑使用的关系；若平台没有任何直接包含关系，使用空数组。每条关系必须：
+
+- `type="contains"`；
+- endpoint 均存在于 `resource_inventory`；
+- `operation_keys` 只引用两个 endpoint 中记录的 operation；
+- `capabilities` 是 `create_child`、`list_children`、`direct_get` 的无重复子集，允许为空；
+- 已证实但能力不完整的直接包含关系仍然保留。
+
+不保存 `relation_id`、`status`、反向 `belongs_to`、伪关系或来源 ID。
+
+### 2.5 匹配结果
+
+`topology_match` 是 Matcher 唯一生成的字段。成功时只记录第一个匹配拓扑：
+
+- `topology`：选中的拓扑名称；
+- `candidate_mappings`：该拓扑所有合法角色映射；Carrier 角色统一命名为 `carrier`；
+- `carrier_field_mappings`：每个候选实际使用的平台字段映射；
+- `blockers=[]`；
+- `generated_by="deterministic_topology_matcher"`。
+
+不生成四拓扑评估列表、未匹配记录、candidate count、单独的
+`selected_topology`、`candidate_mapping`、`encoded_fields`、engine metadata 或 hash。
+
+若四种拓扑均不匹配，只生成：
+
+```json
+{
+  "topology": null,
+  "candidate_mappings": [],
+  "blockers": ["no topology satisfies ..."],
+  "generated_by": "deterministic_topology_matcher"
+}
+```
+
+### 2.6 Matcher 门禁
+
+Matcher 在完整图上枚举角色和边，但只接受满足以下闭包的 Carrier：
+
+- `stable_id=true`；
+- create/list/get 三组 operation 均存在；
+- create operation 均能写入选中的实际字段；
+- list 和 get operation 均能读取选中的实际字段；
+- 字段组合承载 `payload` 以及所选拓扑未物化的 `agent_id`/`direction`。
+
+匹配器按模板强到弱检查，找到第一个成功拓扑后立即停止，不保存其他拓扑的结果。
+作为拓扑证明的每条 `contains` 边必须同时具有 `create_child`、`list_children`、`direct_get`；能力不完整的边保留在输入图中，但不参与该次拓扑映射。Matcher 不得裁剪 `resource_inventory` 或 `relations`。
+
+## 3. `api_info.json`
+
+该文件保存通信状态机实际使用的机器可读契约。最低结构：
+
+```json
+{
+  "schema_version": "1.4",
+  "platform": "example",
+  "protocol": "example",
+  "listener_name": "BeaconExample",
+  "api_version": "v1",
+  "base_urls": [],
+  "analysis": {
+    "discovery": {
+      "directory_status": "matched_current",
+      "contract_source": "apis_guru",
+      "queries": [],
+      "api_id": "",
+      "provider": "",
+      "service": "",
+      "directory_version": "",
+      "catalog_or_spec_time": "",
+      "guru_spec_url": "",
+      "official_current_version": "",
+      "fallback_reason": ""
+    },
+    "sources": [],
+    "resource_catalog_coverage": {
+      "api_family": "",
+      "api_version": "",
+      "index_sources": [],
+      "excluded_non_resources": []
+    },
+    "operation_index": [],
+    "candidate_operation_contracts": {},
+    "authentication_primitives": {},
+    "official_verification": {},
+    "bootstrap_reachability": {}
+  },
+  "feasibility": {
+    "status": "pending",
+    "feasible": false,
+    "tier": null,
+    "strict_audits": {},
+    "discrepancies": [],
+    "blockers": []
+  },
+  "auth": {
+    "credential_type": "",
+    "required_fields": [],
+    "runtime_derived_fields": [],
+    "scopes": [],
+    "token_request": {},
+    "refresh_request": {},
+    "credential_use_contract": {}
+  },
+  "credential_model": {},
+  "selected_apis": {},
+  "carrier_contract": {
+    "resource": "message",
+    "create_operation_keys": [],
+    "list_operation_keys": [],
+    "get_operation_keys": [],
+    "stable_resource_id_path": "",
+    "parent_or_scope_path": "",
+    "terminal_state_path": "",
+    "logical_fields": [],
+    "list_item_classification": {}
+  },
+  "state_transitions": [],
+  "ack_contract": {},
+  "cleanup_contract": {},
+  "durable_state_contract": {},
+  "mock_contract": {}
+}
+```
+
+### 3.1 Phase 1 API 证据目录
+
+`analysis.discovery.directory_status` 只允许 `matched_current`、`matched_stale`、`provider_not_found`、`mcp_unavailable`。只有 `matched_current` 可以使用 `contract_source="apis_guru"`；其余状态固定使用 `official`。
+
+`analysis.operation_index` 必须覆盖固定 API 家族和版本的全部 endpoint，但只保存建图需要的紧凑索引：
+
+- `operation_key`、method、path、tag；
+- request/response 的一等资源类型；
+- parent/scope 参数、stable ID path；
+- create/list/get/update/delete/search 行为；
+- payload 候选标记；
+- 直接证据 URL。
+
+`analysis.candidate_operation_contracts` 保存可能被模型用于认证、bootstrap、create、list/poll、direct-get、ACK、search 或 upload 的详细契约。每项至少记录 request、success response、resource/parent/ID 字段、pagination、capacity、visibility、state effects、control errors、permissions/scopes 和证据 URL。
+
+该二层结构避免复制完整 OpenAPI：operation index 证明资源枚举完整，candidate contracts 为后续 mapping 提供精确事实。若 Phase 3 需要未展开 operation，必须回退 Phase 1 补齐。
+
+`analysis.authentication_primitives` 只记录官网暴露的 security scheme、client/credential 类型候选、authorization/token/refresh/revoke/introspect endpoint、scopes 和 request injection 位置；人工字段方案由 Phase 4 决定。
+
+### 3.2 Phase 3 selected execution slice
+
+每个 selected operation 保留 method、path、request、success consumed fields、state
+effects、pagination、capacity、visibility 和 control errors。每个需要分页的 operation
+必须有两页以上 mock scenario。每个 `test_required` unknown 必须有 machine-readable
+test obligation。
+
+每个 `selected_apis.<operation_key>` 必须完整到 Code Gen 无需读取官网或 `analysis.candidate_operation_contracts`：
+
+- request 包含实际 headers、path/query 参数、content type 和 body；
+- success 包含全部成功状态码、真实 nesting、代码消费字段及其 type/required/nullable；
+- write operation 包含 `state_effects`；
+- pagination 明确 request mode、page size 合法范围、cursor、终止、page budget、checkpoint 和失效恢复；
+- capacity 包含原始限制、序列化/Base64 开销和安全 raw chunk 推导；
+- visibility 区分 write accepted、direct-get visible 与 list/search visible；
+- control errors 只保留影响控制流的 `fatal`、`retryable`、`terminal_or_not_found` 分类。
+
+`selected_apis` 只包含实际 mapping 和状态机使用的 operation；未选资源的 operation 继续保留在 Phase 1 index，不复制进 runtime slice。
+
+`analysis.resource_catalog_coverage` 记录本次遍历的 API 家族、版本、官方对象/endpoint 索引来源和被排除的非一等资源对象；完整资源清单本身只保存在 `api_match.json.resource_inventory`，不在这里复制一份。
+
+ACK、durable dedupe 与 cleanup 在本文件分别使用 `ack_contract`、
+`durable_state_contract` 和 `cleanup_contract`，不得回写成资源关系。
+
+### 3.3 Phase 4 credential contract
+
+`credential_model` 必须记录 credential set count、精确类型、operator-supplied fields、input count、acquisition action count、同次取得字段 groups、runtime-derived fields，以及 Listener/Agent 的认证请求。Credential set count 只允许 `0` 或 `1`。
+
+`auth.credential_use_contract` 必须覆盖：
+
+- operator field 到 authorization/token/auth request 的绑定；
+- token exchange operation 和 token response fields；
+- API request header/query/body 注入；
+- refresh trigger、single-flight、refresh operation 和 token rotation；
+- expiry、revocation、401/403 observation；
+- retry budget 与 terminal failure；
+- Listener 与 Agent 使用同一 credential set 的路径。
+
+可从凭证和官方 API 派生的 token、identity、tenant/workspace/root/container ID 不得出现在人工 required fields。`analysis.bootstrap_reachability` 必须从人工字段证明 authentication、root resolution 和首次 Carrier write/read 的全部必需参数可达。
+
+## 4. `communication_model.md`
+
+Topology Model Agent 创建正文；Credential Agent 随后完成“认证与运行时值派生”章节，并同步修正 Listener/Agent 初始化中直接依赖认证的描述。其他模型章节需要变化时必须回退 Topology Model Agent。
+
+标题后的第一个正式章节必须是“已物化的平台拓扑”，使用简体中文正文、表格和资源树说明：
+
+- 选中 topology；
+- 角色到平台资源的映射；
+- 每条 `contains` 边及其 create/list/get operation；
+- Carrier 资源和实际承载字段；
+- 物化或编码的 Agent/Direction；
+- Envelope、九类 durable state、状态转换和不可破坏不变量。
+
+随后按实际时序覆盖认证、Listener 创建、Agent 上线、heartbeat、task/result、双向文件
+传输、容量与分片、分页、候选分类、ACK、去重、多 Agent、重试、恢复和清理。
+
+认证章节必须描述 `operator fields → token/auth exchange → response validation → secret state → request injection → expiry/401 observation → refresh → retry/terminal stop`，并绑定真实 operation key、请求/响应字段、持久状态和 Listener/Agent 使用路径。不得只写“见 auth_setup.md”。
+
+不得重新引入 `belongs_to`、`carries`、`acknowledges`、`durable_dedupe` 或
+`cleanup_scope` relation。
+
+## 5. `auth_setup.md`
+
+必须依次包含：
+
+1. 凭证类型、适用账户和前置条件；
+2. 当前官方入口链接；
+3. 有官方证据的 UI 标签和逐步操作；
+4. app/client/bot/service account 创建；
+5. redirect URI、权限、scopes/capabilities；
+6. consent/authorization；
+7. credential download 或 secret reveal；
+8. 同一次操作共同取得的 acquisition groups；
+9. 最小人工字段；
+10. runtime-derived token、identity 和资源 ID；
+11. 最小权限验证请求；
+12. refresh、过期、撤销和轮换；
+13. 常见失败与排查；
+14. 安全存储、日志脱敏和泄漏处置。
+
+若官方资料没有固定当前 UI 标签，明确写明，不得编造菜单名称。不得写真实 secret 或 token。
+
+它只面向 operator/tester，不是 Code Gen 输入；凭证取得后的程序化行为必须保存在
+`api_info.json.auth.credential_use_contract`。

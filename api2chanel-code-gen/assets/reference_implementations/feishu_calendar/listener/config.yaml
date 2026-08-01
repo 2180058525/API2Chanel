@@ -1,0 +1,7 @@
+extender_type: "listener"
+extender_file: "listener_beacon_feishu_cal.so"
+ax_file: "ax_config.axs"
+
+listener_name: "BeaconFSCal"
+listener_type: "external"
+protocol: "feishu_cal"

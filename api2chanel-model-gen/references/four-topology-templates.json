@@ -1,0 +1,81 @@
+{
+  "schema_version": "3.0",
+  "selection_order": [
+    "listener_agent_direction_carrier",
+    "listener_agent_carrier",
+    "listener_direction_carrier",
+    "listener_carrier"
+  ],
+  "topologies": [
+    {
+      "name": "listener_agent_direction_carrier",
+      "roles": {
+        "listener_root": ["scope"],
+        "agent_container": ["container"],
+        "uplink_container": ["container"],
+        "downlink_container": ["container"],
+        "carrier": ["carrier"]
+      },
+      "required_contains": [
+        ["listener_root", "agent_container"],
+        ["agent_container", "uplink_container"],
+        ["agent_container", "downlink_container"],
+        ["uplink_container", "carrier"],
+        ["downlink_container", "carrier"]
+      ],
+      "required_carrier_fields": ["payload"]
+    },
+    {
+      "name": "listener_agent_carrier",
+      "roles": {
+        "listener_root": ["scope"],
+        "agent_container": ["container"],
+        "carrier": ["carrier"]
+      },
+      "required_contains": [
+        ["listener_root", "agent_container"],
+        ["agent_container", "carrier"]
+      ],
+      "required_carrier_fields": ["payload", "direction"]
+    },
+    {
+      "name": "listener_direction_carrier",
+      "roles": {
+        "listener_root": ["scope"],
+        "uplink_container": ["container"],
+        "downlink_container": ["container"],
+        "carrier": ["carrier"]
+      },
+      "required_contains": [
+        ["listener_root", "uplink_container"],
+        ["listener_root", "downlink_container"],
+        ["uplink_container", "carrier"],
+        ["downlink_container", "carrier"]
+      ],
+      "required_carrier_fields": ["payload", "agent_id"]
+    },
+    {
+      "name": "listener_carrier",
+      "roles": {
+        "listener_root": ["scope"],
+        "carrier": ["carrier"]
+      },
+      "required_contains": [
+        ["listener_root", "carrier"]
+      ],
+      "required_carrier_fields": ["payload", "agent_id", "direction"]
+    }
+  ],
+  "global_requirements": {
+    "contains_capabilities": [
+      "create_child",
+      "list_children",
+      "direct_get"
+    ],
+    "carrier_operation_groups": [
+      "create",
+      "list",
+      "get"
+    ]
+  }
+}

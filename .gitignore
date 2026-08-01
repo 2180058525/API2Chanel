@@ -1,0 +1,35 @@
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Local secrets and environment overrides
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# IDE and OS metadata
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Generated mock/build workspace
+api2chanel-mocking/test_layer/work/
+
+# Pipeline run outputs
+runs/
+
+# Native build outputs
+*.o
+*.obj
+*.so
+*.dll
+*.exe
+*.d

@@ -1,0 +1,7 @@
+extender_type: "listener"
+extender_file: "listener_beacon_feishu_chat.so"
+ax_file: "ax_config.axs"
+
+listener_name: "BeaconFeishuChat"
+listener_type: "external"
+protocol: "feishu_chat"

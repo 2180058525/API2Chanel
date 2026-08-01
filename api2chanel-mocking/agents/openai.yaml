@@ -1,0 +1,4 @@
+interface:
+  display_name: "API2Chanel-Mocking"
+  short_description: "Freeze oracle, compile, mock-test, and repair generated code"
+  default_prompt: "Use $api2chanel-mocking to compile, mock-test, and repair the generated API2Chanel channel."
