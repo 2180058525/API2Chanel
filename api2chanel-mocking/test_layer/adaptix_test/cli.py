@@ -6,13 +6,17 @@ import json
 import shutil
 import socket
 import sys
+import tempfile
 from pathlib import Path
 
-from .workspace import WorkspaceError
+from .workspace import WorkspaceError, safe_name
 from .standalone import standalone_run
 from .mock_api import main as mock_api_main
 from .e2e import run_e2e
 from .adapter_freeze import freeze_adapter, verify_adapter_freeze
+
+
+DEFAULT_E2E_MAX_WORKERS = 5
 
 
 def cmd_standalone(args: argparse.Namespace) -> int:
@@ -33,7 +37,10 @@ def cmd_standalone(args: argparse.Namespace) -> int:
         agent_plugin=args.agent_plugin,
         agent_module_dir=args.agent_module_dir,
         task_codec_command=args.task_codec_command,
+        multipart_bytes=args.multipart_bytes,
+        multipart_multichunk_bytes=args.multipart_multichunk_bytes,
         e2e_mock_port=args.e2e_mock_port,
+        agent_resource_cache=args.agent_resource_cache,
     )
     returncode = result.pop("_command_returncode", 0)
     print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -58,11 +65,20 @@ def cmd_mock_api(args: argparse.Namespace) -> int:
 
 
 def cmd_adapter_freeze(args: argparse.Namespace) -> int:
+    repair_evidence = None
+    if args.repair_evidence:
+        try:
+            repair_evidence = json.loads(args.repair_evidence.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise WorkspaceError(
+                f"cannot read oracle repair evidence {args.repair_evidence}: {exc}"
+            ) from exc
     result = freeze_adapter(
         run_dir=args.run,
         adapter_ref=args.adapter,
         audit_note=args.audit_note,
         replace_existing=args.replace_existing,
+        repair_evidence=repair_evidence,
         mock_base_url=args.mock_base_url,
     )
     print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -110,6 +126,13 @@ def cmd_e2e(args: argparse.Namespace) -> int:
         ports.append(candidate)
         candidate += 1
     work_root = Path(__file__).resolve().parents[1] / "work"
+    work_root.mkdir(parents=True, exist_ok=True)
+    shared_agent_cache = Path(
+        tempfile.mkdtemp(
+            prefix=f"{safe_name(args.run.name)}-agent-resource-",
+            dir=work_root,
+        )
+    )
 
     def cleanup_variant(variant: str, result: dict | None = None) -> list[str]:
         if args.keep_work:
@@ -149,6 +172,8 @@ def cmd_e2e(args: argparse.Namespace) -> int:
                 task_codec_command=args.task_codec_command,
                 adapter_ref=args.adapter,
                 variant=variant,
+                multipart_bytes=args.multipart_bytes,
+                agent_resource_cache=shared_agent_cache,
             )
             result["mock_port"] = ports[index]
             return index, result
@@ -165,9 +190,13 @@ def cmd_e2e(args: argparse.Namespace) -> int:
     indexed = list(enumerate(variants))
     ordered: list[dict | None] = [None] * len(indexed)
     workers = max(1, min(args.max_workers, len(indexed) or 1))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        for index, item in pool.map(execute, indexed):
-            ordered[index] = item
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            for index, item in pool.map(execute, indexed):
+                ordered[index] = item
+    finally:
+        if not args.keep_work and shared_agent_cache.exists():
+            shutil.rmtree(shared_agent_cache)
     results = [item for item in ordered if isinstance(item, dict)]
     failures = [item for item in results if not item.get("ok")]
     result = {
@@ -184,6 +213,7 @@ def cmd_e2e(args: argparse.Namespace) -> int:
             if not spec["applicable"]
         ],
         "max_workers": workers,
+        "agent_resource_cache": "preserved" if args.keep_work else "removed",
         "cleanup": "preserved" if args.keep_work else "temporary work removed",
         "variants": results,
     }
@@ -197,7 +227,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    standalone = sub.add_parser("standalone", help="Pure generated-module test; does not use AdaptixServer or dist")
+    standalone = sub.add_parser(
+        "standalone",
+        help="Isolated generated-module test using current framework build assets without starting AdaptixServer",
+    )
     standalone.add_argument("--run", required=True, type=Path, help="API2Chanel run directory")
     standalone.add_argument("--listener-config", type=Path, help="JSON config for listener Create/GetProfile")
     standalone.add_argument("--listener-name", help="Concrete listener instance name")
@@ -207,14 +240,24 @@ def build_parser() -> argparse.ArgumentParser:
     standalone.add_argument("--hosted-b64", default="", help="Fake hosted bytes returned once by TsAgentGetHostedAll")
     standalone.add_argument("--skip-listener", action="store_true")
     standalone.add_argument("--skip-connector", action="store_true")
-    standalone.add_argument("--generate-agent", action="store_true", help="Generate a real Windows agent payload using vendored beacon_agent resources")
+    standalone.add_argument(
+        "--generate-agent",
+        action="store_true",
+        help=(
+            "After --start-listener succeeds, use agent_beacon.so with that exact running "
+            "listener profile to generate the Windows agent payload"
+        ),
+    )
     standalone.add_argument("--agent-config", type=Path, help="JSON overrides for agent generation")
     standalone.add_argument("--listener-watermark", default="a1b2c3d4", help="8 hex chars used in the generated listener transport profile")
     standalone.add_argument("--agent-watermark", default="be4c0149", help="8 hex chars used as beacon agent watermark")
     standalone.add_argument("--agent-plugin", type=Path, help=argparse.SUPPRESS)
     standalone.add_argument("--agent-module-dir", type=Path, help=argparse.SUPPRESS)
     standalone.add_argument("--task-codec-command", default="", help=argparse.SUPPRESS)
+    standalone.add_argument("--multipart-bytes", type=int, default=0, help=argparse.SUPPRESS)
+    standalone.add_argument("--multipart-multichunk-bytes", type=int, default=0, help=argparse.SUPPRESS)
     standalone.add_argument("--e2e-mock-port", type=int, default=0, help=argparse.SUPPRESS)
+    standalone.add_argument("--agent-resource-cache", type=Path, help=argparse.SUPPRESS)
     standalone.set_defaults(func=cmd_standalone)
 
     mock_api = sub.add_parser("mock-api", help="Run a standalone mock third-party API server")
@@ -242,7 +285,15 @@ def build_parser() -> argparse.ArgumentParser:
     adapter_freeze.add_argument(
         "--replace-existing",
         action="store_true",
-        help="Explicitly replace an old freeze after returning to independent adapter audit",
+        help="Replace an old freeze after evidence-backed Oracle repair and independent re-audit",
+    )
+    adapter_freeze.add_argument(
+        "--repair-evidence",
+        type=Path,
+        help=(
+            "JSON evidence record required with --replace-existing; embedded into the new "
+            "freeze and subsequent compile_report.json"
+        ),
     )
     adapter_freeze.set_defaults(func=cmd_adapter_freeze)
 
@@ -261,11 +312,29 @@ def build_parser() -> argparse.ArgumentParser:
     e2e.add_argument("--mock-port", type=int, default=18080, help="Mock API port exposed from WSL to Windows")
     e2e.add_argument("--hold-seconds", type=int, default=35, help="Seconds to keep the WSL listener running")
     e2e.add_argument("--agent-timeout", type=int, default=25, help="Seconds to wait before stopping the local agent process")
-    e2e.add_argument("--no-run-agent", action="store_true", help="Only verify WSL mock/listener startup and agent payload generation")
+    e2e.add_argument(
+        "--no-run-agent",
+        action="store_true",
+        help="Only verify WSL mock/listener startup; skip agent payload generation and execution",
+    )
     e2e.add_argument("--task-codec-command", default="pwd", help="Beacon built-in command used for true task codec/channel assertion")
+    e2e.add_argument(
+        "--multipart-bytes",
+        type=int,
+        default=10240,
+        help=argparse.SUPPRESS,
+    )
     e2e.add_argument("--adapter", help="Adapter module path/import name; defaults to runs/<job>/test_adapter.py or skill test_layer/adapters/<protocol>.py")
     e2e.add_argument("--variants", help="Comma-separated functional test variants; defaults to all applicable TEST_VARIANTS")
-    e2e.add_argument("--max-workers", type=int, default=2, help="Maximum concurrent test variants; each uses an isolated instance of the same mock platform model")
+    e2e.add_argument(
+        "--max-workers",
+        type=int,
+        default=DEFAULT_E2E_MAX_WORKERS,
+        help=(
+            "Maximum concurrent test variants (default: 5); each uses an isolated "
+            "port, platform state, Listener, and Agent"
+        ),
+    )
     e2e.add_argument("--keep-work", action="store_true", help="Preserve staged test/build directories for manual debugging")
     e2e.set_defaults(func=cmd_e2e)
 

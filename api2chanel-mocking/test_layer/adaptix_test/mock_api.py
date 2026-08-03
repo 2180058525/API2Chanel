@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ class GenericMockHandler(BaseHTTPRequestHandler):
     adapter: LoadedAdapter
     state: dict[str, Any] = {}
     state_file: Path | None = None
+    state_lock = threading.RLock()
 
     server_version = "LLMCCMockAPI/0.2"
 
@@ -48,16 +50,16 @@ class GenericMockHandler(BaseHTTPRequestHandler):
     def _dispatch(self) -> None:
         parsed = urlparse(self.path)
         body = self._body()
-        response = self.adapter.handle_request(
-            self.command,
-            parsed.path,
-            parse_qs(parsed.query),
-            {key: value for key, value in self.headers.items()},
-            body,
-            self.state,
-        )
-        if self.state_file is not None:
-            self.state_file.write_text(json.dumps(self.state, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+        with self.state_lock:
+            response = self.adapter.handle_request(
+                self.command,
+                parsed.path,
+                parse_qs(parsed.query),
+                {key: value for key, value in self.headers.items()},
+                body,
+                self.state,
+            )
+            self._persist_state()
         status, headers, payload = normalize_response(response)
         if isinstance(payload, bytes):
             data = payload
@@ -71,6 +73,17 @@ class GenericMockHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    @classmethod
+    def _persist_state(cls) -> None:
+        if cls.state_file is None:
+            return
+        temporary = cls.state_file.with_name(cls.state_file.name + ".tmp")
+        temporary.write_text(
+            json.dumps(cls.state, indent=2, ensure_ascii=False, default=str),
+            encoding="utf-8",
+        )
+        temporary.replace(cls.state_file)
 
     def do_DELETE(self) -> None:
         self._dispatch()
@@ -116,15 +129,7 @@ def run_mock_api(
     GenericMockHandler.state = adapter.build_platform_state(ctx)
     GenericMockHandler.state_file = state_file
     if state_file is not None:
-        state_file.write_text(
-            json.dumps(
-                GenericMockHandler.state,
-                indent=2,
-                ensure_ascii=False,
-                default=str,
-            ),
-            encoding="utf-8",
-        )
+        GenericMockHandler._persist_state()
     server = ThreadingHTTPServer((host, port), GenericMockHandler)
     print(json.dumps({
         "ok": True,

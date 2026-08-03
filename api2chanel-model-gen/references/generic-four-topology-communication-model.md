@@ -1,5 +1,10 @@
 # 四拓扑通用资源通信模型
 
+物化为某个平台的 `communication_model.md` 时，标题后的第一个正式章节必须是
+“已物化的平台拓扑”，并在该章节开头放置 `platform`、`protocol`、`listener_name`
+三行标识表，逐字复制 `api_info.json`。本通用文档的目录和章节号只提供语义覆盖参考，
+不得覆盖这一发布格式。
+
 ## 目录
 
 1. 模型定位
@@ -79,6 +84,8 @@ listener_root
 - Envelope 仍重复包含 `agent_id` 和 `direction`，并与物理路径交叉校验；
 - 清理可以按 Agent/Direction 子树限定；
 - 该拓扑在完整匹配时通常优先。
+- 资源创建采用单写者：Agent 发现/创建 `agent_container` 与 `uplink_container`，Listener 在验证 uplink 中的 clienthello 后发现/创建 `downlink_container`；Listener 不创建 uplink，Agent 不创建 downlink。
+- create 返回后未被 list/search 看见只表示 discovery 延迟；创建方保存返回 ID、direct-get 并有界等待可见，非创建方只能重试发现，双方不得对同一 container 都执行 find-or-create。
 
 ### 2.2 Listener → Agent → Carrier
 
@@ -254,6 +261,8 @@ List 阶段至少获得 stable resource ID，并满足：
 - 已含 exact routing projection，仅对入站候选 get；或
 - scope 协议专用且 outstanding 有严格上限，对全部 IDs get 的最坏成本满足 rate budget。
 
+平台同时提供 metadata 与正文/media/blob 等多个 payload surface 时，必须按 `carrier-capacity-selection.md` 比较全部候选；不要求 Code-Gen 同时实现多种方式，但选中的单 Carrier 安全原始容量必须至少为 10240 字节，满足安全硬条件后优先容量最大的 binding。payload 不需要 list-visible，bounded direct-get/download 是合法读取闭包。
+
 ## 6. 持久化数据结构
 
 不得使用进程内 set/map 作为唯一事实源。可用 SQLite、事务数据库或等价 WAL store。
@@ -392,14 +401,14 @@ Hello：
 
 1. Connector 从真实 Agent context 取得 `agent_id`；
 2. 持久化 hello outbox intent；
-3. 按所选拓扑创建/发现 Agent/Direction partition；
-4. 创建 `kind=hello` Carrier，payload 为既定 encrypted beat；
-5. Listener 只读取正确入站 partition/metadata；
-6. Listener 解码并验证 decrypted AgentID 与 Envelope/物理 partition 一致；
-7. durable commit registration；
-8. ACK Hello；
-9. 创建 `server_hello`，`correlation_id=hello.msg_id`；
-10. Agent durable commit Active 后 ACK server_hello。
+3. 按模型的逐角色 `creation_owner` 创建或发现 Agent/Direction partition；
+4. 对 `listener_agent_direction_carrier`，Agent 依次发现/创建 agent container 与 uplink，禁止创建 downlink；
+5. Agent 在 uplink 创建 `kind=hello` Carrier，payload 为既定 encrypted beat；
+6. Listener 只发现既有 agent/uplink 并读取正确入站 partition，禁止补建 uplink；
+7. Listener 解码并验证 decrypted AgentID 与 Envelope/物理 partition 一致；
+8. durable commit registration；
+9. Listener 发现/创建 downlink 并创建 `server_hello`，`correlation_id=hello.msg_id`；
+10. Agent 只等待/发现 downlink，durable commit Active 后 ACK server_hello。
 
 双方不得因为“看见资源”就认为对方已处理。
 
@@ -483,7 +492,7 @@ listener_root
 
 ## 10. 容量与分片
 
-不得使用跨平台固定 chunk size。记录：
+不得使用跨平台固定 chunk size。`MIN_SAFE_RAW_CARRIER_BYTES=10240` 是发布硬门禁，不是默认分片值；在达到该下限的候选中应选择已证明安全容量最大的 surface。记录：
 
 - payload field 的 bytes/characters/code-points 上限；
 - metadata 与总 resource 上限；
@@ -497,7 +506,7 @@ Base64：
 B64(n) = 4 * ceil(n / 3)
 ```
 
-简单限制：
+仅当 payload 嵌入 Base64/JSON 字段时使用下列简单限制；raw/media body 采用自身 bytes/stream 限制，不得错误套用 JSON parser 或 Base64 膨胀：
 
 ```text
 L = 瓶颈总限制
@@ -721,7 +730,9 @@ Mock 不得用隐藏 queue 绕过真实 create/list/get/ACK 路径。
 - [ ] 选择并完整绑定四种拓扑之一。
 - [ ] 未物化的 Agent/Direction 有 exact encoded fields。
 - [ ] 物化的 Agent/Direction 与 Envelope 交叉校验。
+- [ ] 每个物化 container/partition 只有一个 `creation_owner`；四层拓扑中 Agent 创建 uplink、Listener 创建 downlink，双方无同角色 create-if-missing。
 - [ ] Carrier stable ID、scope relation、create/list/get/ACK 均有官方证据。
+- [ ] 已枚举 metadata、正文/media/blob 等 payload surface；`capacity_selection` 证明选中 `N_safe >= 10240`，满足硬条件后容量最大；secondary-only 证据带真实平台验证义务。
 - [ ] 一 Carrier 只承载一个 Envelope/chunk。
 - [ ] 使用真实 `agent_id`，无随机 connection ID。
 - [ ] Envelope 全字段有平台 request/list/get path。

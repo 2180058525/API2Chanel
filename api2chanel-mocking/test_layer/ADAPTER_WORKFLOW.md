@@ -5,18 +5,13 @@ code. Do not tune mock behavior to the current Listener/Connector.
 
 ## Isolation
 
-Phase A may read only:
-
-- `api_match.json`
-- `api_info.json`
-- `communication_model.md`
-- optional `auth_setup.md`, human tester guidance only; never use it as an adapter/API/auth
-  contract
-- this workflow
+Phase A may read only `api_info.json`, `communication_model.md`, and this workflow.
 
 Phase A may write only the per-run adapter and freeze. Do not read `generated/` or compile/e2e
-logs. Phase B treats adapter, contracts and freeze as read-only and may patch only
-`runs/<job>/generated/`. Never use `LLM_CC/AdaptixC2/` as a test deployment target.
+logs. Phase B1/B3 treat adapter, contracts and freeze as read-only and may patch only
+`runs/<job>/generated/`. Conditional Phase B2 may repair the adapter and replace the freeze only
+under the evidence rules below; the two contracts remain read-only. Never use
+`LLM_CC/AdaptixC2/` as a test deployment target.
 
 Do not modify common harness files for a platform adapter. Staging belongs under
 `test_layer/work/` and its derived WSL copies.
@@ -30,10 +25,8 @@ Use:
 - `api_info.json.credential_model` for operator, credential and runtime-derived fields;
 - `api_info.json.mock_contract` for execution scenarios and validation;
 - `api_info.json.feasibility.strict_audits.*.test_obligations` for mandatory fault scenarios;
-- `api_match.json.topology_match` only to cross-check that the model's topology and mapping
-  came from the complete resource graph; never use it as a runtime/API contract;
 - `communication_model.md` for registration, heartbeat, task/result, file transfer, recovery,
-  isolation and cleanup behavior.
+  the materialized topology, isolation and cleanup behavior.
 
 Do not infer endpoints or response shapes from generated code. Implement only the reachable
 contract execution slice, not the entire external API.
@@ -58,6 +51,14 @@ Routes, validation and response schemas belong to the platform and never vary by
 A variant may only initialize state, schedule contract-valid faults and declare expected
 checks.
 
+Platform time is part of request/response schema, not test decoration. Mirror
+`api_info.temporal_contract` exactly in `PLATFORM_CONTRACT.temporal_contract`. Parse every time
+field using its declared representation, unit and timezone; apply declared conversions and compare
+relations only after normalization. The Mock must reject malformed units/formats and reversed
+ranges with no state mutation. A conversion requires an observed `unit_conversion` Oracle case;
+a relation requires both `valid_boundary` and `reversed_range` cases mapped to real variant checks.
+Checking only that start/end keys exist is forbidden.
+
 ## Required Adapter Interface
 
 ```python
@@ -65,6 +66,26 @@ PROTOCOL = "<api_info.protocol>"
 
 PLATFORM_CONTRACT = {
     "operation_keys": ["<every reachable selected_apis key>"],
+    "temporal_contract": {"<exact api_info.temporal_contract>": "<value>"},
+    "carrier_binding": {
+        "selected_payload_binding": {"<exact api_info binding>": "<value>"},
+        "minimum_safe_raw_bytes": 10240,
+        "selected_safe_raw_payload_bytes": 10240,
+    },
+    "protected_bootstrap_operation_keys": ["<token/auth operation not faulted by canonical variants>"],
+    "fault_plan": {
+        "happy_path": [],
+        "response_robustness": [
+            {
+                "fault": "retryable_response",
+                "operation_key": "<target operation key>",
+                "activate_after": "authentication",
+            },
+        ],
+        "pagination_and_sync_recovery": [],
+        "resource_discovery": [],
+        "delete_as_ack": [],
+    },
     "test_obligation_map": {
         "<exact strict-audit obligation>": {
             "variant": "resource_discovery",
@@ -96,7 +117,7 @@ TEST_VARIANTS = {
         "feature": "bootstrap_and_eventual_visibility",
         "applicable": True,
         "faults": ["delayed_list_visibility"],
-        "checks": ["direct_get_verified", "single_physical_resource", "eventual_visibility"],
+        "checks": ["direct_get_verified", "single_physical_resource", "eventual_visibility", "single_writer_bootstrap"],
     },
     "delete_as_ack": {
         "feature": "durable_ack_and_cleanup",
@@ -136,18 +157,46 @@ path/query/header/body 契约处理请求，不提供 URL 字符串替换规则�
 `initial_platform_state()` builds the simulated platform once per isolated test instance.
 `configure_variant()` may mutate only data, clocks, visibility schedules, response ordering and
 contract-valid faults; it must not replace route logic or schema. `evaluate_variant()` receives
-the persisted mock state and Windows/WSL runtime observations. The runner rejects missing,
-extra or duplicate check IDs.
+the persisted mock state and the Windows/WSL runtime observation object as its third argument.
+The runner rejects missing, extra or duplicate check IDs.
+
+### Bootstrap and fault-scope invariant
+
+- Identify token exchange, credential validation and every operation required to obtain the first
+  usable authenticated client in `protected_bootstrap_operation_keys`. The list may be empty only
+  when the contract proves there is no programmatic bootstrap operation.
+- `fault_plan` has the same five ordered keys as `TEST_VARIANTS`. Every string in a variant's
+  `faults` list appears exactly once as a plan entry and no undeclared plan entry is allowed.
+- Each plan entry names one exact selected operation key (or `__runtime__` for a harness-only
+  scenario) and an activation barrier: `authentication`, `registration`, or
+  `first_success:<operation_key>`.
+- None of the five canonical variants is an authentication-failure test. A plan may never target
+  a protected bootstrap operation; authentication and all prerequisites before the activation
+  barrier must use the same successful baseline as `happy_path`.
+- `configure_variant()` records schedules but does not make them globally active. `handle_request()`
+  applies a fault only when both its exact operation key and activation barrier match. A generic
+  “if variant then return 404/429” branch before route selection is forbidden.
 
 ### Executable-evidence rules
 
 - Initialize every mutable state collection in `initial_platform_state()` and read it with
   missing-safe access. A check must not depend on a key that its driver cannot create.
-- `evaluate_variant()` may use persisted mock state and these runner observations:
-  `listener_result`, `listener_returncode`, `agent_count`,
-  `heartbeat_count`, `tasks_queued`, `task_update_count`, `distinct_task_update_count`, and
-  `runtime_errors`. Platform-specific structured evidence under `listener_result` must be
-  explicitly traversed; do not assume it is copied to the runtime top level.
+- Canonical harness evidence is read directly from the third argument's top level. This includes
+  `task_codec_ok`, `steady_state_ok`, `lifecycle_evidence`, `multipart_driver`,
+  `listener_returncode`, `agent_count`, `heartbeat_count`, `tasks_queued`,
+  `task_update_count`, `distinct_task_update_count`, `runtime_errors`, and runtime-driver
+  `run_<sanitized_stable_id>` aliases. Each runtime-driver result is available both as
+  `runtime_driver_evidence[stable_id]` and that direct alias. Stable IDs must match
+  `^[a-z][a-z0-9_.-]*$`; `.` and `-` sanitize to `_`, alias collisions are rejected, and
+  callable names (including `<lambda>`) never affect the runtime schema. Do not read these keys
+  through `runtime.evidence` or `listener_result`.
+- `listener_result` remains available only for platform-specific raw details that have no
+  canonical top-level harness key. It is not a compatibility container for common evidence.
+- `multipart_driver` contains exactly `enabled`, `fixture_bytes`, `queued`, `result_verified`,
+  `failure`, `payload_sha256`, `remote_path`, and `cat_task_id` (a retained compatibility name for
+  the current download task ID). A happy-path bidirectional upload/download check must use only
+  these fields. `ok`, chunk-count names, internal/source/received
+  SHA names, and `payload_bytes` are not public evidence and receive no compatibility aliases.
 - Before freezing, identify the concrete driver for every check and the exact state or runtime
   path it observes. Reject checks backed only by adapter-authored booleans, constants,
   nonexistent runtime fields, or events that no request path can produce.
@@ -188,17 +237,20 @@ extra or duplicate check IDs.
 
 ## Five Functional Test Points
 
-Freeze schema 5 requires all five entries in `TEST_VARIANTS`. A test point may be
+Freeze schema 7 requires all five entries in `TEST_VARIANTS` and an exact temporal contract mirror. A test point may be
 `applicable=false` only with a non-empty contract-backed `not_applicable_reason`; the runner
 reports it as skipped instead of inventing behavior.
 
 ### `happy_path`
 
 Exercise authentication/resource resolution, valid registration, repeated heartbeat and two
-task/result cycles separated by a real idle Sleep. In every channel, also drive one Listener →
-Agent and one Agent → Listener logical payload that each require at least two application
-chunks. File-specific commit checks remain conditional on a file-task contract, but chunk
-parse/decode/reassembly/ACK checks are unconditional.
+task/result cycles separated by a real idle Sleep. In every channel, first drive one Listener →
+Agent and one Agent → Listener Carrier through the selected payload binding with at least 10240
+raw bytes, then verify exact body/field surface, byte length, SHA-256, ACK and cleanup. Drive a
+logical payload requiring at least two application chunks when `MAX_LOGICAL_SIZE >
+CHUNK_RAW_SIZE` and the public driver can legally construct it. File-specific commit checks
+remain conditional on a file-task contract, but chunk parse/decode/reassembly/ACK checks are
+unconditional. Never lower production chunk capacity to force a multipart observation.
 
 ### `response_robustness`
 
@@ -246,6 +298,15 @@ must materialize a different opaque ID in create/list/direct-get responses and v
 discovery reuses the same physical resource. Literal alias-to-response comparison and duplicate
 creation must fail the variant.
 
+For `listener_agent_direction_carrier`, delay list visibility of the Agent-created agent/uplink
+containers independently while direct-get remains successful. Record every container create with
+role, parent, physical ID and its position relative to valid clienthello. Require exactly this
+order: Agent container/uplink exist → clienthello is accepted → one downlink is created →
+serverhello is written. Fail on any downlink before valid clienthello, any second uplink/downlink
+under the same parent even if later canonical selection converges, or any create fallback caused
+only by delayed discovery. This is a role-level uniqueness assertion, not merely one resource per
+idempotency key.
+
 ### `delete_as_ack`
 
 Exercise every terminal observation form enumerated by `mock_contract` for the selected ACK
@@ -274,19 +335,28 @@ present in the contract.
 
 Apply to every selected communication model and make them executable from `happy_path`:
 
-- derive the exact safe raw limit from the recorded platform, parser and HTTP bounds;
-- drive at least two chunks in both directions, with a nonfinal chunk exactly at that limit;
-- verify every serialized Base64+JSON Envelope remains strictly below the receiver parser and
-  platform-object limits;
+- derive the exact safe raw limit from the selected payload binding, platform, parser/stream and
+  HTTP bounds, and reject any production chunk size below 10240 bytes;
+- unconditionally drive a complete selected-binding Carrier of at least 10240 raw bytes in both
+  directions through the generated code, verifying the exact write/read surface, length and
+  SHA-256;
+- when `MAX_LOGICAL_SIZE > CHUNK_RAW_SIZE` and the driver can construct a larger legal payload,
+  also drive at least two chunks in both directions, with a nonfinal chunk exactly at the safe
+  limit;
+- only when the selected binding embeds payload in Base64+JSON, verify every serialized Envelope
+  remains strictly below the JSON parser and platform-object limits; raw/media body bindings use
+  their binary stream limits and do not inherit Base64-in-JSON expansion;
 - deliver chunks out of order and repeat one identical chunk; require one logical delivery;
 - inject the same sequence with conflicting size/hash/data; require bounded rejection without
   ACK and without corrupting another assembly;
 - interleave heartbeat or another logical message between fragments and require the original
   assembly to survive;
-- observe JSON parse, per-chunk Base64 decode, checked 64-bit offset write on Agent receive,
-  full length/hash verification, reassembly, durable delivery and only-then ACK;
-- drive one encoded object just beyond the safe bound and require bounded rejection without
-  ACK;
+- for JSON/Base64 bindings observe JSON parse and per-chunk Base64 decode; for raw/media bindings
+  observe bounded binary stream reads/writes without routing payload through the JSON parser;
+  in both cases observe checked 64-bit offset write on Agent receive, full length/hash
+  verification, reassembly, durable delivery and only-then ACK;
+- drive one object just beyond the selected binding's safe bound and require bounded rejection
+  without ACK when that boundary is practical within the test cap;
 - verify timeout/close cleanup removes local temp state while exact-owned remote fragments
   follow the contract's retry/orphan policy.
 
@@ -300,6 +370,9 @@ the variant has the required executable driver:
 
 - represent Listener root, Agent and direction containers as parent-linked nodes;
 - require valid `clienthello` before registration/downlink creation;
+- for `listener_agent_direction_carrier`, enforce the single creator split: Agent creates
+  agent/uplink, Listener creates downlink only after valid clienthello; delay uplink visibility
+  and require one physical container per direction with no cross-side create fallback;
 - verify per-Agent/per-direction list/read/delete isolation for all launched Agents; require at
   least two only in a variant that explicitly launches two Agents;
 - implement resumable session, offset/range/alignment, progress, probe/retry/finalize/expiry
@@ -316,7 +389,9 @@ Before freezing, verify:
 - route and transition coverage;
 - adapter 不含 generated-source URL patch 规则，Mock 路由只依据正式 API path/query；
 - strict validation and official response/error shapes;
-- pagination/checkpoint/fault schedules;
+- pagination/checkpoint/fault schedules, exact `faults ↔ fault_plan` coverage, protected bootstrap
+  operations, activation barriers, and a baseline proof that every applicable variant can finish
+  authentication before its first fault;
 - credential separation and runtime derivation;
 - complete simulated-platform operation coverage;
 - five test-point specs, applicability proofs and executable checks;
@@ -337,18 +412,27 @@ python api2chanel-mocking/test_layer/run.py adapter-freeze `
   --audit-note "<independent contract evidence and audit result>"
 ```
 
-For `test_required_feasible`, only `visibility_consistency`, `pagination_contract` and
-`restart_cleanup` may remain `test_required`, each with non-empty unknowns, bounded mitigations
-and executable obligations. Hard audits must be `matched` with no unknowns.
+For `test_required_feasible`, `visibility_consistency`, `pagination_contract` and
+`restart_cleanup` may remain `test_required`. `capacity_continuity` may also remain
+`test_required` only when `capacity_selection.evidence_status=secondary_test_required`, the
+selected candidate has a secondary lower bound of at least 10240 bytes with a URL, and a bounded
+real-platform probe obligation is non-empty. Every conditional audit needs non-empty unknowns,
+bounded mitigations and executable obligations. Other hard audits must be `matched` with no
+unknowns.
 
-If independent evidence later invalidates the oracle, leave Phase B, re-audit without using
-generated behavior as the desired answer, and replace the freeze explicitly:
+If independent evidence later invalidates the oracle, enter Oracle Evidence Repair. Repair only
+when the defect is uniquely proven by contract fixtures, adapter data types, Mock state or request/
+response traces without using generated behavior as the desired answer. Write the required
+structured evidence JSON, re-audit, and replace the freeze explicitly:
 
 ```powershell
 python api2chanel-mocking/test_layer/run.py adapter-freeze `
   --run API2Chanel/runs/<job> `
   --audit-note "<new independent evidence>" `
-  --replace-existing
+  --replace-existing `
+  --repair-evidence <test_layer/work/job-oracle-repair/oracle_repair_evidence.json>
 ```
 
-All previous compile/e2e results then become invalid.
+All previous compile/e2e results then become invalid. The replacement freeze embeds the repair
+evidence and hashes; the final compile report must copy that history. Remove the temporary evidence
+file and all other per-run test staging after the final run.

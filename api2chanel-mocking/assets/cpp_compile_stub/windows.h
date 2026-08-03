@@ -27,6 +27,9 @@ using LONGLONG = long long;
 using CHAR = char;
 using LPCSTR = const char*;
 using LPVOID = void*;
+using SIZE_T = size_t;
+using UINT = unsigned int;
+using HLOCAL = LPVOID;
 using LPDWORD = DWORD*;
 using HANDLE = void*;
 using HMODULE = void*;
@@ -47,7 +50,24 @@ using FARPROC = void*;
 #define FILE_SHARE_WRITE 0x00000002
 #define OPEN_ALWAYS 4
 #define FILE_ATTRIBUTE_NORMAL 0x00000080
+#define FILE_ATTRIBUTE_TEMPORARY 0x00000100
 #define WAIT_OBJECT_0 0
+#define FILE_BEGIN 0
+#define GENERIC_READ 0x80000000
+#define GENERIC_WRITE 0x40000000
+#define CREATE_NEW 1
+
+struct LARGE_INTEGER {
+    LONGLONG QuadPart;
+};
+
+union ULARGE_INTEGER {
+    struct {
+        DWORD LowPart;
+        DWORD HighPart;
+    };
+    ULONGLONG QuadPart;
+};
 
 struct FILETIME {
     DWORD dwLowDateTime;
@@ -77,4 +97,10 @@ WINBASEAPI LPVOID WINAPI LocalFree(LPVOID);
 WINBASEAPI HMODULE WINAPI LoadLibraryA(LPCSTR);
 WINBASEAPI FARPROC WINAPI GetProcAddress(HMODULE, LPCSTR);
 WINBASEAPI DWORD WINAPI GetLastError();
+WINBASEAPI BOOL WINAPI SetFilePointerEx(HANDLE, LARGE_INTEGER, LARGE_INTEGER*, DWORD);
+WINBASEAPI BOOL WINAPI GetFileSizeEx(HANDLE, LARGE_INTEGER*);
+WINBASEAPI BOOL WINAPI FlushFileBuffers(HANDLE);
+WINBASEAPI void WINAPI GetSystemTime(SYSTEMTIME*);
+WINBASEAPI BOOL WINAPI SystemTimeToFileTime(const SYSTEMTIME*, FILETIME*);
+WINBASEAPI BOOL WINAPI FileTimeToSystemTime(const FILETIME*, SYSTEMTIME*);
 }

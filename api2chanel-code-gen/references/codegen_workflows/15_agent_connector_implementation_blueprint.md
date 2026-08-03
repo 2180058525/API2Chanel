@@ -209,8 +209,8 @@ BOOL ConnectorXxx::WaitForConnection()
     if (!EnsureTransportLoaded()) return FALSE;
     if (!EnsureAuthenticated()) return FALSE;
     if (!ResolveRuntimeState()) return FALSE;
-    if (!ResolveOrCreateOwnedResources()) return FALSE;
-    if (!VerifyOwnedResources()) return FALSE;
+    if (!ResolveOrCreateAgentOwnedResources()) return FALSE;
+    if (!VerifyAgentOwnedResources()) return FALSE;
     if (!LoadCheckpoint()) return FALSE;      // 仅当 checkpoint_model 要求
     if (!DoHandshake()) return FALSE;
 
@@ -223,8 +223,8 @@ BOOL ConnectorXxx::WaitForConnection()
 
 - `EnsureAuthenticated`：根凭证可用，token provenance/expiry 已验证；
 - `ResolveRuntimeState`：所有 Agent 侧必需派生值都已由契约 operation 得到；
-- `ResolveOrCreateOwnedResources`：只复用 exact marker 对象；create 使用稳定幂等键；
-- `VerifyOwnedResources`：direct get 已确认 owner/tenant/type/parent/marker，必要时已通过
+- `ResolveOrCreateAgentOwnedResources`：只复用 exact marker 对象；只创建模型标记为 Agent-owned 的角色并使用稳定幂等键；
+- `VerifyAgentOwnedResources`：direct get 已确认 owner/tenant/type/parent/marker，必要时已通过
   visibility wait；
 - `LoadCheckpoint`：恢复失败不能静默当成空状态，除非契约明确允许 bounded rescan；
 - `DoHandshake`：hello 已创建，server-hello 或等价 ready observation 已严格关联到当前
@@ -357,7 +357,7 @@ HTTP body 读取必须循环到 EOF，并在 `used + got + 1` 前检查溢出和
 
 | topology | Agent 侧必须解析/创建/验证 |
 | --- | --- |
-| `listener_agent_direction_carrier` | Listener root；当前 Agent container；uplink/downlink container；仅 poll 当前 downlink |
+| `listener_agent_direction_carrier` | 解析 Listener root；创建/复用当前 Agent container 与 uplink；写 clienthello 后只发现/验证 Listener 创建的 downlink；仅 poll 当前 downlink，绝不创建 downlink |
 | `listener_agent_carrier` | Listener root；当前 Agent container；direction 由 target binding 或 Carrier 字段决定 |
 | `listener_direction_carrier` | Listener root；共享 uplink/downlink scope；每个 Carrier 严格校验 `agent_id` |
 | `listener_carrier` | Listener root 或单共享 scope；`agent_id` 与 direction 都由 encoded fields 严格路由 |
@@ -365,6 +365,8 @@ HTTP body 读取必须循环到 EOF，并在 `used + got + 1` 前检查溢出和
 所有 list/find 必须完整分页并两阶段分类。多候选时按契约确定性选择或返回歧义错误；
 不得取第一页第一项。create 只创建 exact protocol-owned 对象，并保存 idempotency key、
 返回 ID 和 visibility 状态。
+
+“owned”必须解释为模型中的 `creation_owner`，不能解释为“当前 Connector 能访问”。非 Agent-owned 角色即使 API 权限允许 create，也只能 discover/direct-get/verify。对于四层拓扑，downlink 的首次发现发生在 clienthello 发布之后；未发现时继续有界 poll，不得从通用 helper 走 create fallback。
 
 ### Handshake
 

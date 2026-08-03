@@ -93,13 +93,15 @@ Phase 4: HANDOFF AUDIT
 
 完整读取 `agents/contract_intake_agent.md`。`communication_model.md` 标题后的第一个正式章节必须提供“已物化的平台拓扑”；`api_info.json` 必须提供该模型实际使用的 `selected_apis`、认证使用契约、字段映射、容量和状态契约。
 
-提取且交叉核对：
+先建立只存在于当前上下文的“规范标识账本”，其值只能逐字取自 `api_info.json`，禁止重新格式化；再提取且交叉核对：
 
 - protocol、Listener/Connector 标识和合法文件名；
 - 实际资源树、role binding、parent/scope 与所有权标记；
+- 每个物化资源角色的唯一创建者、非创建方 discover-only 行为和 bootstrap 顺序；
 - Carrier payload、AgentID、direction、message/chunk ID 的真实字段；
 - create、direct-get、list/poll、ACK、cleanup、bootstrap 与认证 operation；
 - request/response schema、分页、错误、限流、可见性和容量；
+- `temporal_contract` 中每个时间字段的表示法、精确单位、时区、转换公式、舍入/溢出和跨字段顺序关系；
 - 零个或一个 credential set、人工字段、同次取得分组、runtime-derived fields；
 - Envelope、九类 durable state、完整 transition、crash recovery 和测试义务。
 
@@ -116,11 +118,13 @@ Listener 必须：
 - 先 bootstrap/discover runtime IDs，再持久化并使用；
 - create 后 direct-get，再按契约处理最终一致性的 list 可见性；
 - list/poll 完整分页，持久化 checkpoint，并处理 cursor 过期；
+- 按 `temporal_contract` 保存平台原生时间值并只在 API 边界显式转换；发送前规范化到同一单位/时区并验证 start/end、min/max、created/expires 关系，非法关系本地失败且零平台副作用；
 - 先按所有权、类型、scope、direction 正向识别候选，再严格解析协议对象；
 - 非候选对象零副作用；正匹配畸形候选不 ACK、不删除；
 - durable delivery commit 后才执行物理 ACK；物理 ACK 失败进入 durable cleanup/逻辑 ACK；
-- 用平台容量和 HTTP/parser 上限推导分片，不写任意固定大小；
+- 严格实现 `carrier_contract.capacity_selection.selected_payload_binding`，不得因实现简单而退回 metadata/text 小字段；选中单 Carrier 的安全原始容量必须至少 10240 字节，并用平台容量和适用于该 binding 的 HTTP/parser/stream 上限推导分片，不写任意固定大小；
 - 使用模型规定的真实 AgentID、Beat、加密和 session 边界。
+- 对 `listener_agent_direction_carrier` 只发现/验证 Agent 创建的 agent/uplink，在 valid clienthello 后创建 downlink；不得创建 uplink，也不得用双边 create 处理最终一致性。
 
 ## Phase 3：Connector 生成要求
 
@@ -136,6 +140,8 @@ Connector 必须：
 - Heartbeat 不自行解释任务语义，只传递协议帧；
 - 支持多 Agent、公平轮询、per-Agent outstanding 和模型规定的 resource isolation；
 - 和 Listener 使用完全相同的 Envelope、字段映射、chunking、ACK、认证和 endpoint switch。
+- 和 Listener 使用完全相同的时间单位、转换、窗口边界与关系验证；禁止把毫秒高水位直接传给秒级查询，也禁止按位数猜单位。
+- 对 `listener_agent_direction_carrier` 只创建/复用自己的 agent container 与 uplink，发布 clienthello 后等待 Listener 创建 downlink；不得创建 downlink。
 
 ## 生成时不可破坏的不变量
 
@@ -149,13 +155,16 @@ Connector 必须：
 8. 不在源码、默认配置或日志中硬编码/打印 secret、token 或完整 payload。
 9. 正常构建不依赖 Mock；测试 endpoint 只能由编译期开关和动态 loopback 端口启用。
 10. 所有模型中的 `test_required` 义务必须保留可观察点，不能在代码生成时静默删除。
+11. 每个物化资源角色只有契约指定的一方能够调用 create；禁止 Listener 与 Connector 对同一角色都生成 `find-or-create`。
+12. `carrier_contract.capacity_selection.minimum_safe_raw_bytes` 必须为 10240，选中容量不得低于该值；raw/media body 不套用 JSON/Base64-in-field 限制，JSON/text binding 则必须计算其编码开销。
 
 ## Gate P：发布契约可生成
 
-- 两个输入属于同一 platform、protocol 和 schema 版本；
+- 两个输入属于同一 platform、protocol 和 schema 版本；模型首节三行标识表与 `api_info.platform/protocol/listener_name` 逐字相等；
 - topology 已物化且不是候选列表；
+- 每个物化 container/partition 的创建方唯一且时序闭合；四层拓扑必须明确 Agent→agent/uplink/clienthello、Listener→downlink/serverhello；
 - 所有被调用 operation 都有精确 request/response 和 consumed fields；
-- 认证、bootstrap、分页、容量、ACK、durable state、cleanup 和错误处理闭合；
+- 认证、bootstrap、分页、容量、ACK、durable state、cleanup 和错误处理闭合；`capacity_selection` 包含唯一 selected binding、全部候选比较、证据与 `selected_safe_raw_payload_bytes >= 10240`；
 - 标识和文件名不含未解析占位符；
 - 不需要从禁止输入补任何信息。
 
@@ -166,6 +175,8 @@ Connector 必须：
 Listener 必须至少形成可供第三阶段编译的 metadata、build、UI/config 和运行时源码集合。Connector 必须同时存在 `.h` 与 `.cpp`，类名、factory、protocol 和 Listener 元数据一致。
 
 这些门禁只检查生成内容是否齐全，不运行任何检查器或编译器。
+
+Gate A 还必须给出 AgentID 来源的源级证据：Connector 中存在 `this->agent->info->agent_id`（或等价的 `agent->info->agent_id`）读取；不存在 `beat[4..7]`、`beat_data[4..7]`、`beat + 4` 等密文偏移解析；beat 只被原样复制和运输。未同时满足时不得交接给 Mocking。
 
 ## Phase 4：Generation Handoff Audit
 
@@ -187,4 +198,3 @@ blockers:
 validation_performed: false
 deployment_performed: false
 ```
-

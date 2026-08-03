@@ -28,17 +28,18 @@ helper 交给第三阶段补齐。
 
 - `EnsureAuthenticated`：token/API-key/signature 获取、缓存、刷新和一次安全重放；
 - `ResolveRuntimeState`：自动解析 Agent 侧所有 runtime-derived values；
-- `ResolveOrCreateOwnedResources` + `VerifyOwnedResources`：确定性发现、幂等创建、
-  direct-get、eventual-visibility wait；
+- `ResolveOrCreateAgentOwnedResources` + `VerifyAgentOwnedResources`：只对契约指定为 Agent 创建的资源执行确定性发现、幂等创建、direct-get 和 eventual-visibility wait；Listener-owned 资源只能发现/验证；
 - `DoHandshake`：hello 发布、correlation/generation 保存和 server-hello/ready 验证；
 - `SendHeartbeat`、`SendResult`、`PollTasks`：形成 steady-state 闭环；
 - `ProcessListPage`/等效页处理：先保存 continuation，再两阶段分类；
 - `DeleteCarrier`/等效 ACK：typed observation + durable intent；
 - 契约要求时的 checkpoint、chunk temp-file、resumable upload 与 exact cleanup。
 
+所有 create/list/get/download wrapper 必须忠实实现 `capacity_selection.selected_payload_binding`。列表只提供 stable ID 时，`ProcessListPage` 分类后调用 bounded direct-get/download；选中正文/raw media 时使用长度化二进制流和 hash，不得退回小 metadata field，也不得把正文塞入 JSON parser。
+
 若 root/default/self 等资源在请求里允许 alias，`ResolveRuntimeState` 必须先解析并
 验证其 canonical opaque ID，或保存足以证明 alias-scoped provenance 的 typed state。
-`ResolveOrCreateOwnedResources`、`VerifyOwnedResources` 和 checkpoint 不得把请求
+`ResolveOrCreateAgentOwnedResources`、`VerifyAgentOwnedResources` 和 checkpoint 不得把请求
 alias 与 create/list/get 响应的 canonical parent/resource ID 做字面比较。Google
 Drive 的 `"root"` 与返回的真实 root ID 是典型案例。
 
@@ -78,6 +79,7 @@ Drive 的 `"root"` 与返回的真实 root ID 是典型案例。
   - token refresh/auth 成功或失败（只记录过期时间/状态码/错误码，不记录 token/secret）；
   - create/list/read/delete/update API 调用的状态码、返回长度和对象 ID；
   - 分页、page token、sync token、anchor/start/end 时间窗口是否启用；
+  - 时间窗口使用的原生单位、转换后的请求值以及关系验证结果；日志不得包含 secret，但应足以区分毫秒/秒/RFC3339 路径；
   - 任务扫描数量、过滤原因、接收 task、删除/ack、发送 result；
   - chunk send/receive/reassembly 状态。
 
@@ -94,16 +96,18 @@ Drive 的 `"root"` 与返回的真实 root ID 是典型案例。
   `has_more`，再遍历 items；非候选即使缺少 Envelope/chunk 字段也直接忽略且无副作用，
   正匹配畸形候选返回错误/隔离且不 ACK。
 - 对于大负载，按照 `16_chunking_and_reassembly.md` 实现发送方分片和接收方重组：将数据拆分为带有 `msg_id`/`seq`/`total` 的分片 API 对象；将分片状态存储在 connector 成员变量中；当所有分片到达时重组；重组后删除分片对象；在重置/错误/关闭时释放分片状态。
-- 应用层 raw chunk 必须使完整 Base64+JSON Envelope 严格小于当前
-  `TransportJsonParse` 输入上限；不得把第三方平台对象上限或 resumable transport
-  chunk 当作应用层分片上限。
-- File/Object模型创建/复用Agent folder与uplink、写clienthello、等待Listener创建downlink/serverhello；Active后只list自己的downlink。不得list根目录所有files再过滤。
+- 当 selected binding 将 payload 嵌入 JSON string 时，应用层 raw chunk 必须使完整
+  Base64+JSON Envelope 严格小于当前 `TransportJsonParse` 输入上限；selected raw/media
+  body 则按二进制 stream/HTTP 上限验证，正文不进入 JSON parser。不得把 resumable
+  transport chunk 当作应用层分片上限。
+- `listener_agent_direction_carrier` 的 File/Object 模型必须按固定顺序执行：创建/复用 Agent folder → 创建/复用 uplink → 写 clienthello → 反复发现 Listener 创建的 downlink → 验证 serverhello → Active。Connector 绝不能创建 downlink；list 暂未发现 downlink 时只能在预算内继续等待，不得以 create-if-missing 补建。Active 后只 list 自己的 downlink，不得 list 根目录所有 files 再过滤。
 - 若selected APIs支持resumable，Agent object upload必须保存session URI与offset，按官方alignment发送range chunks并处理progress/status probe/finalize；不得以逻辑消息已分片为由退回simple upload。
 - File/Object入站chunk下载后立即独立Base64 decode并按64位偏移写temp file；只有完整验证且framework需要连续buffer时才一次读取。HTTP helper不得返回全套encoded chunk strings给上层拼接。
 
 ## 常见错误
 
 - 硬编码旧时间戳或固定 TTL，导致对象在默认 API 视图中被隐藏。
+- 从字段名或数值位数猜时间单位；把平台 response timestamp 不经契约转换直接用于另一 endpoint；发送 `end <= start`（契约要求严格大于时）或 `end < start` 的请求。
 - 忽略美化打印的 JSON 或嵌套的响应体。
 - 只读取列表结果的第一页。
 - 假设 delete 总是返回 JSON 体。
@@ -113,3 +117,4 @@ Drive 的 `"root"` 与返回的真实 root ID 是典型案例。
   helper，但实现只有固定返回值或未使用参数。
 - 请求用 `"root"`/`"default"` 等 alias，响应却返回 canonical ID，而代码仍做字面
   parent 比较或把 alias 写入 durable resource state。
+- Agent 与 Listener 都对 uplink/downlink 执行 find-or-create，在最终一致性窗口中生成同名但不同 ID 的重复方向容器。

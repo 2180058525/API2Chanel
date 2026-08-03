@@ -27,17 +27,16 @@
 
 原始分片大小（`CHUNK_RAW_SIZE`）必须从以下全部限制中取最小值推导：
 
-1. 通道单对象负载限制（来自 `api_info.json` 的官方 API 容量信息）。
-2. 接收端完整 Envelope JSON parser 的输入上限。先从当前 framework 公共 JSON
-   实现读取 `MAX_ENVELOPE_PARSE_SIZE`；不得只看第三方平台允许上传多大。
+1. `api_info.json.carrier_contract.capacity_selection` 选中 binding 的已证明安全容量；该值必须至少为 10240 bytes。只有 secondary lower-bound 时仍使用其保守安全值生成代码，同时保留真实平台验证义务。
+2. 接收端完整 Envelope JSON parser 的输入上限，仅在完整 Envelope 实际进入该 parser 时适用。先从当前 framework 公共 JSON实现读取 `MAX_ENVELOPE_PARSE_SIZE`；raw/media body 采用流式二进制读取时，正文不受 metadata JSON parser 限制。
 3. HTTP 单对象读取与单页响应的有界容量；列表会内联完整 payload 时，还要把分页
    wrapper、同页其他对象和 footer 算入 `MAX_HTTP_RESPONSE_SIZE`。
-4. 经过 Base64 编码后，必须同时满足：
+4. payload 嵌入 JSON/text 字段并经过 Base64 编码时，必须同时满足：
    `4 * ceil(CHUNK_RAW_SIZE / 3) + ENVELOPE_OVERHEAD_MAX <=`
    `min(平台对象限制, MAX_ENVELOPE_PARSE_SIZE, 单对象HTTP读取上限)`。
 5. 使用真实 compact serializer、最坏字段长度、Base64 膨胀、JSON escaping 和
    request/list wrapper 计算安全上限；非末片应接近有效瓶颈，但必须保留明确余量。
-6. 只有平台自身正文上限约为 2KB 时，才选择约 1.2KB raw chunk，并记录完整推导。
+6. 若推导结果低于 10240 raw bytes，Code-Gen 必须 blocked 并回退 Model-Gen；不能生成约 1.2KB 等低容量信道。满足门禁后，非末片应接近已选 operational safe maximum，不能无依据缩小。
 
 当前 Adaptix 公共 `TransportJsonParse` 的默认输入上限是 8 MiB。生成前必须读取当前
 `TransportUtils.cpp` 重新确认，不能把这个数永久硬编码为框架事实。在上限仍为 8 MiB
@@ -46,12 +45,16 @@
 和 Connector 中使用相同的 `CHUNK_RAW_SIZE`，并在 Connector 加入编译期不变量或等价
 静态断言，证明最坏 encoded Envelope 不超过 parser 上限。
 
+上述 8 MiB/4 MiB 规则只适用于 Envelope 作为 JSON parser 输入的 binding。若选中的是文件正文/raw media，routing metadata JSON 与 payload byte stream 必须分开解析，`CHUNK_RAW_SIZE` 取正文/HTTP stream/client memory 的安全最小值；不得因为 metadata parser 较小就把大正文通道降为 metadata 承载。
+
 应用层 `CHUNK_RAW_SIZE` 与 resumable/session upload 的 transport chunk 是两层独立
 概念。例如应用层可以是 4 MiB，而上传同一个 JSON 对象时 HTTP `Content-Range` PUT
 可以是 8 MiB；不得把 transport chunk 大小复制成应用层分片大小。
 
 **记录选择的 `CHUNK_RAW_SIZE` 及其理由——包括平台限制、接收端 parser 限制、
 最坏 serialized Envelope 大小、余量以及 transport chunk 大小。**
+
+同时记录它与 `capacity_selection.selected_safe_raw_payload_bytes` 的关系。为使 Mock semantic gate 可机器验证，Connector 必须定义十进制整数字面量 `CHUNK_RAW_SIZE`，Listener 必须定义同值十进制整数字面量 `chunkRawSize`；二者不得用表达式或运行时配置隐藏。`CHUNK_RAW_SIZE >= 10240` 是生成硬门禁；若出于 `MAX_LOGICAL_SIZE` 或内存策略选择小于已证明安全上限的值，必须给出可验证的硬上限而不是“更保守/更简单”。
 
 ## 按 Reference Model 物化承载方式
 

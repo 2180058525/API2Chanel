@@ -42,6 +42,24 @@ def safe_name(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", value).strip("_") or "run"
 
 
+def validate_protocol(protocol: str) -> None:
+    if not PROTOCOL_PATTERN.fullmatch(protocol):
+        raise WorkspaceError(
+            "protocol must match ^[a-z][a-z0-9]*$ and use a concise platform "
+            f"name such as gdrive: {protocol}"
+        )
+    if any(term in protocol for term in FORBIDDEN_PROTOCOL_TERMS):
+        raise WorkspaceError(
+            "protocol contains a forbidden framework/role term "
+            f"({', '.join(FORBIDDEN_PROTOCOL_TERMS)}): {protocol}"
+        )
+    if re.search(r"v[0-9]+$", protocol):
+        raise WorkspaceError(
+            "protocol has an unnecessary version suffix; use a stable concise "
+            f"platform name unless concurrent incompatible versions are documented: {protocol}"
+        )
+
+
 def run_cmd(
     command: list[str],
     cwd: Path,
@@ -104,21 +122,7 @@ def read_listener_metadata(listener_dir: Path) -> tuple[str, str]:
         raise WorkspaceError(
             f"listener_name must match ^Beacon[A-Za-z0-9]+$: {name}"
         )
-    if not PROTOCOL_PATTERN.fullmatch(protocol):
-        raise WorkspaceError(
-            "protocol must match ^[a-z][a-z0-9]*$ and use a concise platform "
-            f"name such as gdrive: {protocol}"
-        )
-    if any(term in protocol for term in FORBIDDEN_PROTOCOL_TERMS):
-        raise WorkspaceError(
-            "protocol contains a forbidden framework/role term "
-            f"({', '.join(FORBIDDEN_PROTOCOL_TERMS)}): {protocol}"
-        )
-    if re.search(r"v[0-9]+$", protocol):
-        raise WorkspaceError(
-            "protocol has an unnecessary version suffix; use a stable concise "
-            f"platform name unless concurrent incompatible versions are documented: {protocol}"
-        )
+    validate_protocol(protocol)
     return name, protocol
 
 

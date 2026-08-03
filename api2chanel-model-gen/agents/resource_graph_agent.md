@@ -10,6 +10,7 @@
 
 - `<run_dir>/api_info.json`；
 - `references/resource-relation-graph.md`；
+- `references/carrier-capacity-selection.md`；
 - `references/output-contracts.md`；
 - 用户显式限定的 API 家族边界。
 
@@ -44,7 +45,7 @@
 
 - `scope`：资源具有稳定、可界定、可重新发现的 Listener 根作用域；
 - `container`：资源能作为物理父级创建并列举子资源，可分隔 Agent 或 Direction；
-- `carrier`：资源存在真实可写或可读的 payload 字段。
+- `carrier`：资源存在真实可写或可读的 payload surface，包括 JSON/text 字段、metadata、文件正文、raw/media body、multipart/blob 或 resumable upload 最终正文。
 
 同一资源可以同时具有三个属性，例如 Page 可以是 scope、container 和 carrier。属性判断先于拓扑，不能因为预想选择 `listener_carrier` 就去掉 Page 的 container 属性。
 
@@ -54,9 +55,11 @@
 
 - `stable_id`：只在官方事实支持时为 `true`；
 - `carrier_operations.create/list/get`：分别记录已证实的 operation，允许空数组；
-- `carrier_fields`：真实 request/list/get 字段路径、`payload/agent_id/direction` 逻辑绑定、write/read operation。
+- `carrier_fields`：真实 request/list/get/download 字段或 body 路径、`payload/agent_id/direction` 逻辑绑定、write/read operation。
 
-Request 和 response 路径不同就拆成 write-only 与 read-only 字段。不要合并成虚构路径。Carrier 能力不完整也必须保留；是否满足拓扑闭包由 Matcher 判断。
+Request 和 response 路径不同就拆成 write-only 与 read-only 字段。raw upload/download body 使用 `$request.media_body`、`$response.media_body` 或同等明确路径，不要合并成虚构字段。list/search 只要能发现 stable ID 与 routing metadata 即可，payload 可以只由 bounded direct-get/download 读取。Carrier 能力不完整也必须保留；是否满足拓扑闭包由 Matcher 判断。
+
+不得只保留字段数最少的候选。小 metadata field 与大正文/media surface 同时存在时，两者都必须进入资源图，让 Matcher 输出所有 payload-surface-distinct 字段组合，并交由 Topology Model Agent 按安全容量选择。
 
 ## 直接 `contains` 关系推导
 

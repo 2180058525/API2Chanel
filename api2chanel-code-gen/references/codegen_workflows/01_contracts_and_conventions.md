@@ -11,6 +11,7 @@
 - `api_info.json.listener_name`、`protocol`、`credential_model`、`auth` 和完整
   credential-use contract
 - `api_info.json.selected_apis`、`carrier_contract`、`limits` 与 `mock_contract`
+- `api_info.json.temporal_contract`：时间字段表示法、单位、时区、转换、关系和 Oracle cases
 - Listener 工作流和 agent 工作流约定
 
 `ModuleIR`、`AuthSpec`、`ApiContractSpec` 和 `CommunicationStateMachine` 只能从上述
@@ -23,9 +24,12 @@ Codegen 只能消费第一阶段已发布的两个闭合下游契约。开始生
 - `communication_model.md` 的第一个正式章节是“已物化的平台拓扑”，明确包含唯一选中
   topology、带平台资源类型/标识字段/parent scope 的角色绑定、topology edges、编码字段
   说明、Envelope bindings、九类 durable state、transition/API 对照和 invariants。
+- 该章节开头的 `platform/protocol/listener_name` 三行标识表必须与 `api_info.json` 逐字相等；
+  Codegen 不得再次缩写、去分隔符、改变大小写或接受 alias。
 - 后续 channel architecture 与 state machines 必须严格保持该已物化拓扑，不得根据
   `selected_apis` 自行重组通信协议。
 - 文档中每个 `api_info.json.selected_apis.<operation_key>` 引用必须存在；每个 selected API 必须有实现消费者。
+- `temporal_contract.status` 必须为 `required` 或有理由的 `not_applicable`；required 时每个字段、转换和关系都必须能定位到 Listener/Connector 的唯一实现。单位不明或转换缺失时阻断，禁止猜测。
 - `communication_model.md` 必须使用简体中文；文件名、JSON/API/代码标识符和官方专有名词可以保留原文。
 - `api_info.json.credential_model` 与 `auth` 必须完整说明获得凭证后的使用：输入字段、
   token exchange/认证 operation、request injection、refresh、expiry/revocation
@@ -36,6 +40,9 @@ Codegen 只能消费第一阶段已发布的两个闭合下游契约。开始生
   “已物化的平台拓扑”中已经带入平台对象的角色绑定实现。
 - 每个 topology binding 必须有对应 create/discover/verify/cleanup operation；未物化的
   `agent_id` 或 `direction` 必须按 `encoded_fields` 写入和读取。
+- 每个物化 container/partition 必须给出唯一 `creation_owner`、非创建方 discover-only
+  行为和 bootstrap 顺序。四层拓扑必须是 Agent 创建 agent/uplink/clienthello、Listener
+  验证后创建 downlink/serverhello；缺失或双边 find-or-create 均视为上游契约不闭合。
 - File/Object 仅是物理资源变体：支持 resumable 时实现 upload session；Agent 接收大文件
   时采用 per-chunk decode 与 temp-file offset write，但不得改变统一 Envelope 或状态机。
 
@@ -45,13 +52,12 @@ Codegen 只能消费第一阶段已发布的两个闭合下游契约。开始生
 
 ## 必须做出的决策
 
-- 确定 `listener_name`，通常为 `BeaconXxx`。
-- 确定 connector 后缀 `Xxx`（去掉 `Beacon` 前缀）。
-- 确定 protocol 字符串：简洁、易懂、平台可识别，并严格匹配
-  `^[a-z][a-z0-9]*$`。优先常用简称（`gdrive`、`gcal`、`notion`），禁止
-  `adaptix`、`beacon`、`listener`、`connector`、`channel`、`c2` 等冗余
-  框架/角色前后缀，禁止点、下划线、连字符和空格。除非必须区分并存的不兼容
-  协议，否则不追加 `v1`、`v2`。
+- 逐字复制 `api_info.listener_name`，不得重新命名。
+- 从该 canonical `listener_name` 去掉 `Beacon` 前缀，唯一派生 connector 后缀 `Xxx`。
+- 逐字复制 `api_info.protocol`。其合法性（`^[a-z][a-z0-9]*$`、稳定简称、禁止角色词和
+  无依据版本后缀）已由 Model-Gen identity validator 负责；若不合法或与模型不一致，
+  必须 blocked 并回退 Model-Gen，Codegen 不得自行把 `feishu_group_chat` 改成
+  `feishugroupchat`。
 - 确定这是已知协议还是全新协议。
 - 确定 listener profile JSON 的精确字段：只包含按最少独立获取动作设计的人工输入字段、具有默认值的通用调优字段，以及框架必需字段；同一 acquisition group 共同取得且 API 必需的 ID/secret 必须完整保留，运行时派生 token/identity/resource ID 不得成为用户必填字段。
 - 确定第三方元数据中的 agent 身份字段：
@@ -102,6 +108,7 @@ Codegen 只能消费第一阶段已发布的两个闭合下游契约。开始生
   且不存在 Profile/UI/runtime base URL 配置。
 - 对于新协议：确认 profile 模式为 `ProfileGeneric`（不是专用结构体）。
 - 对于新协议：确认 connector 不从 `beat[4:8]` 派生 `AgentID`；这些字节是密文。connector 必须使用 `this->agent->info->agent_id`。
+- 对四层拓扑：确认 Listener 无 uplink create call site，Connector 无 downlink create call site。
 
 ## 常见错误
 
@@ -109,6 +116,7 @@ Codegen 只能消费第一阶段已发布的两个闭合下游契约。开始生
 - 🔴 **致命**：为新协议向 `AgentConfig.h` 添加 `#elif defined(BEACON_XXX)` — 这是不必要的胶水代码，违反了零胶水约定。
 - 🔴 **致命**：把 `SetProfile` 收到的 encrypted beat 当明文，读取 `beat[4:8]` 作为真实 `AgentID`。
 - 🔴 **致命**：对 hello/registration beat 再次 RC4 加密，导致 listener 解密后无法解析。
+- 🔴 **致命**：Listener 与 Connector 都能创建同一方向 container，导致最终一致性窗口生成两个同名不同 ID 的 uplink/downlink。
 - 在一个文件中使用平台品牌名，在另一个文件中使用标准化协议名。
 - 生成 `ConnectorXxx.c` 而不是 `ConnectorXxx.cpp`。
 - 生成 `ConnectorManagerRegister` 或 builder config 补丁。

@@ -57,30 +57,39 @@ def edge_satisfies(
     )
 
 
-def select_carrier_fields(
+def select_carrier_field_combinations(
     resource: dict[str, Any],
     required_logical_fields: set[str],
     required_operation_groups: list[str],
-) -> list[dict[str, Any]] | None:
-    """Return the smallest deterministic physical-field mapping for a Carrier."""
+) -> list[list[dict[str, Any]]]:
+    """Return every payload-surface-distinct Carrier field mapping.
+
+    A list/search operation is a discovery primitive: it must expose a stable
+    Carrier ID and enough routing metadata to identify candidates, but it need
+    not return the payload bytes.  The payload may be obtained with the
+    bounded direct-get/download operation.  Keeping all payload-surface-distinct
+    mappings also prevents a tiny metadata field from hiding a larger media or
+    file-body mapping before the capacity-selection gate can compare them.  A
+    superset is removed only when it adds no new payload-capable surface.
+    """
     if resource.get("stable_id") is not True:
-        return None
+        return []
 
     operations = strings(resource.get("operations"))
     contract = resource.get("carrier_operations")
     if not isinstance(contract, dict):
-        return None
+        return []
 
     groups: dict[str, set[str]] = {}
     for group in required_operation_groups:
         refs = strings(contract.get(group))
         if not refs or not refs <= operations:
-            return None
+            return []
         groups[group] = refs
 
     raw_fields = resource.get("carrier_fields")
     if not isinstance(raw_fields, list) or not raw_fields:
-        return None
+        return []
 
     fields: list[dict[str, Any]] = []
     for field in raw_fields:
@@ -104,11 +113,28 @@ def select_carrier_fields(
         )
 
     fields.sort(key=lambda item: item["platform_field"])
-    required_reads = groups.get("list", set()) | groups.get("get", set())
+    # list/search discovers stable IDs and routing metadata.  Payload closure is
+    # provided by direct-get/download, so raw media bodies are valid Carriers.
+    required_reads = groups.get("get", set())
+    required_list_reads = groups.get("list", set())
     required_writes = groups.get("create", set())
+    required_routing_fields = required_logical_fields - {"payload"}
 
+    valid: list[tuple[frozenset[int], frozenset[str], list[dict[str, Any]]]] = []
     for size in range(1, len(fields) + 1):
-        for combination in itertools.combinations(fields, size):
+        for indexes in itertools.combinations(range(len(fields)), size):
+            index_set = frozenset(indexes)
+            payload_paths = frozenset(
+                fields[index]["platform_field"]
+                for index in indexes
+                if "payload" in fields[index]["logical_fields"]
+            )
+            if any(
+                previous <= index_set and previous_payload_paths == payload_paths
+                for previous, previous_payload_paths, _ in valid
+            ):
+                continue
+            combination = tuple(fields[index] for index in indexes)
             logical = set().union(
                 *(set(item["logical_fields"]) for item in combination)
             )
@@ -118,13 +144,37 @@ def select_carrier_fields(
             reads = set().union(
                 *(set(item["read_operations"]) for item in combination)
             )
+            write_logical = set().union(
+                *(
+                    set(item["logical_fields"])
+                    for item in combination
+                    if set(item["write_operations"]) & required_writes
+                )
+            )
+            read_logical = set().union(
+                *(
+                    set(item["logical_fields"])
+                    for item in combination
+                    if set(item["read_operations"]) & required_reads
+                )
+            )
+            list_logical = set().union(
+                *(
+                    set(item["logical_fields"])
+                    for item in combination
+                    if set(item["read_operations"]) & required_list_reads
+                )
+            )
             if (
                 required_logical_fields <= logical
+                and required_logical_fields <= write_logical
+                and required_logical_fields <= read_logical
+                and required_routing_fields <= list_logical
                 and required_writes <= writes
                 and required_reads <= reads
             ):
-                return list(combination)
-    return None
+                valid.append((index_set, payload_paths, list(combination)))
+    return [combination for _, _, combination in valid]
 
 
 def candidate_domains(
@@ -162,10 +212,10 @@ def match_one(
 
     for values in itertools.product(*(domains[role] for role in role_names)):
         mapping = dict(zip(role_names, values))
-        carrier_fields = select_carrier_fields(
+        carrier_field_combinations = select_carrier_field_combinations(
             resources[mapping["carrier"]], required_fields, required_groups
         )
-        if carrier_fields is None:
+        if not carrier_field_combinations:
             continue
         if not all(
             edge_satisfies(
@@ -177,14 +227,17 @@ def match_one(
             for source_role, target_role in topology["required_contains"]
         ):
             continue
-        result = dict(mapping)
-        result["carrier_field_mappings"] = carrier_fields
-        matches.append(result)
+        for carrier_fields in carrier_field_combinations:
+            result = dict(mapping)
+            result["carrier_field_mappings"] = carrier_fields
+            matches.append(result)
 
     return matches
 
 
-def match(data: dict[str, Any], templates: dict[str, Any]) -> dict[str, Any]:
+def enumerate_topology_matches(
+    data: dict[str, Any], templates: dict[str, Any]
+) -> list[dict[str, Any]]:
     if data.get("schema_version") != SCHEMA_VERSION:
         raise ValueError(f"schema_version must be {SCHEMA_VERSION}")
     if not isinstance(data.get("platform"), str) or not data["platform"]:
@@ -215,17 +268,51 @@ def match(data: dict[str, Any], templates: dict[str, Any]) -> dict[str, Any]:
         resources[resource_id] = resource
 
     by_name = {item["name"]: item for item in templates["topologies"]}
+    candidates: list[dict[str, Any]] = []
     for topology_name in templates["selection_order"]:
         mappings = match_one(
             by_name[topology_name], resources, relations, templates["global_requirements"]
         )
         if mappings:
-            return {
-                "topology": topology_name,
-                "candidate_mappings": mappings,
-                "blockers": [],
-                "generated_by": "deterministic_topology_matcher",
-            }
+            candidates.append(
+                {
+                    "topology": topology_name,
+                    "candidate_mappings": mappings,
+                }
+            )
+    return candidates
+
+
+def match(
+    data: dict[str, Any],
+    templates: dict[str, Any],
+    selected_topology: str | None = None,
+) -> dict[str, Any]:
+    candidates = enumerate_topology_matches(data, templates)
+    if selected_topology is not None:
+        for candidate in candidates:
+            if candidate["topology"] == selected_topology:
+                return {
+                    **candidate,
+                    "blockers": [],
+                    "generated_by": "deterministic_topology_matcher",
+                }
+        return {
+            "topology": None,
+            "candidate_mappings": [],
+            "blockers": [
+                f"requested topology {selected_topology!r} is not structurally feasible"
+            ],
+            "generated_by": "deterministic_topology_matcher",
+        }
+
+    if candidates:
+        candidate = candidates[0]
+        return {
+            **candidate,
+            "blockers": [],
+            "generated_by": "deterministic_topology_matcher",
+        }
 
     return {
         "topology": None,
@@ -250,6 +337,15 @@ def main() -> int:
     )
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--force", action="store_true")
+    parser.add_argument(
+        "--list-candidates",
+        action="store_true",
+        help="print all structurally feasible topology/mapping candidates",
+    )
+    parser.add_argument(
+        "--topology",
+        help="write the capacity-selected topology after global candidate comparison",
+    )
     args = parser.parse_args()
 
     try:
@@ -259,8 +355,23 @@ def main() -> int:
             raise ValueError(
                 "input already contains topology_match; use --force to replace it"
             )
-        result = match(data, templates)
+        if args.list_candidates:
+            if args.write or args.topology:
+                raise ValueError("--list-candidates cannot be combined with --write/--topology")
+            candidates = enumerate_topology_matches(data, templates)
+            print(
+                json.dumps(
+                    {"topology_candidates": candidates}, ensure_ascii=False, indent=2
+                )
+            )
+            return 0 if candidates else 2
+        result = match(data, templates, args.topology)
         if args.write:
+            if result["topology"] is not None and not args.topology:
+                raise ValueError(
+                    "--write requires --topology after global capacity comparison; "
+                    "run --list-candidates first"
+                )
             output = {field: data[field] for field in BASE_FIELDS}
             output[GENERATED_FIELD] = result
             args.api_match.write_text(

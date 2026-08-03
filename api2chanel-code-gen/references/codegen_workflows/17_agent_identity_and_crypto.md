@@ -20,6 +20,8 @@
 
 绝不从 encrypted `beat[4:8]` 解析真实 `AgentID`。connector 必须通过 `this->agent->info->agent_id` 获取。
 
+这不是只靠人工理解的建议。生成交接前必须执行等价的文本级反向检查：Connector 源码中至少出现一次 `agent->info->agent_id`；任何对 `beat`/`beat_data` 固定下标 4、5、6、7 的读取，任何 `beat + 4`/`beat_data + 4`，以及为读取 32 位 ID 对这些地址的 cast 都是 Gate A fatal。循环复制 `beat[i]` 或 `memcpy(..., beat, beatSize)` 不属于违规。
+
 ## 为什么
 
 `Agent::BuildBeat()` 打包 `agentType`、`agentId`、会话信息和主机信息，然后在 connector 的 `SetProfile` 接收到 beat 之前，使用 `config->encrypt_key` 对 beat 进行 RC4 加密。因此 `ConnectorXxx::SetProfile(..., beat, beatSize)` 接收到的是已经加密的 beat 缓冲区。

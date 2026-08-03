@@ -149,7 +149,7 @@ operator fields
 - identity/isolation/recovery/cleanup；
 - 四个 artifact 的 operation key、credential field 和模型一致性。
 
-仅 `visibility_consistency`、pagination 的运行时快照/失效语义、`restart_cleanup` 可为 `test_required`，且必须带 bounded mitigation 与 executable mock obligation。缺少认证字段、Carrier primitive、分页请求/终止字段、容量上限或安全隔离属于 hard blocker。
+仅 `visibility_consistency`、pagination 的运行时快照/失效语义、`restart_cleanup` 可为 `test_required`；此外，容量只有可信 `secondary_lower_bound`、已证明至少 10240 raw bytes 且附带有界真实平台 round-trip probe 时，`capacity_continuity` 也可为 `test_required`。以上情况都必须带 bounded mitigation 与 executable obligation。缺少认证字段、Carrier primitive、分页请求/终止字段、任何能证明 10240 raw bytes 的容量下界或安全隔离属于 hard blocker；官方未给精确容量上限本身不是 blocker。
 
 最后执行：
 

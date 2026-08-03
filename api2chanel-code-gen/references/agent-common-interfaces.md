@@ -31,10 +31,7 @@
 生成分片协议前必须读取当前 `TransportUtils.cpp` 中
 `TRANSPORT_JSON_MAX_INPUT`（或其后续等价限制）。当前实现为 8 MiB，超过上限时
 `TransportJsonParse` 会在解析 Envelope、取得 `data` 和执行 Base64 decode 之前直接
-失败。`CHUNK_RAW_SIZE` 必须按完整 Base64+JSON Envelope 反推，并遵循
-`16_chunking_and_reassembly.md`；不得按第三方平台对象上限或 resumable transport
-chunk 单独决定。解析器对 JSON string 的内存分配可能显著大于 wire length，因此不得
-为了保留超大单片而在 Connector 内绕过 parser 或随意提高公共上限。
+失败。当选中 binding 把 payload 放入 JSON string 时，`CHUNK_RAW_SIZE` 必须按完整 Base64+JSON Envelope 反推，并遵循 `16_chunking_and_reassembly.md`；不得按第三方平台对象上限或 resumable transport chunk 单独决定。选中 raw/media body 时，正文必须走有界流式二进制读取，只解析独立 routing metadata JSON，此时不得把 `TRANSPORT_JSON_MAX_INPUT` 错当作正文容量。无论哪种 binding，解析器上限都不得被 Connector 绕过或随意提高。
 
 当前 framework header 仍可能为了旧 Connector 兼容而暴露
 `TransportJsonExtractString`、`TransportJsonExtractStringInRange`、

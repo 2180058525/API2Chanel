@@ -1,4 +1,4 @@
-module beacon_listener_feishu_chat
+module beacon_listener_feishugroupchat
 
 go 1.25.4
 

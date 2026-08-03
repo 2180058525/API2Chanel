@@ -56,6 +56,10 @@
   层级。具体状态、API与Agent实现分别遵循 `06_listener_transport_state.md`、
   `07_listener_api_client.md`、`10_agent_connector_header.md` 和
   `12_agent_transport_http_api.md`。
+- **物化资源采用单创建者**：每个 container/partition 必须逐角色服从模型中的
+  `creation_owner`。四层拓扑固定由 Agent 创建 agent/uplink 并发布 clienthello，Listener
+  验证后创建 downlink/serverhello；Listener 禁止创建 uplink，Connector 禁止创建
+  downlink。最终一致性只允许发现重试，不允许对端补建同名资源。
 - **支持时优先resumable upload**：应用层逻辑分片不替代HTTP upload session；实现session URI、offset/range、progress/status probe、retry、expiry与finalize。具体实现遵循`07_listener_api_client.md`和`12_agent_transport_http_api.md`。
 - **Agent大分片落盘重组**：每个raw chunk独立Base64，Agent收到后立即decode并按64位偏移写temp file；不得把全部encoded/decoded parts常驻内存。参见`16_chunking_and_reassembly.md`。
 - 对于外部服务通道，设计清理和墓碑行为，确保已删除的 agent 不会静默重新注册。

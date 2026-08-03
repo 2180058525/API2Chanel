@@ -27,14 +27,14 @@
 
 审计状态允许 `matched`、`test_required`、`unknown`、`unmatched`。
 `matched` 要求 `unknowns` 为空。`test_required` 仅用于官方未规定的运行时一致性
-行为，且必须具有非空 `bounded_mitigations` 与 `test_obligations`。
+行为，或容量仅有达到硬下限的可信 secondary lower-bound evidence 时，且必须具有非空 `bounded_mitigations` 与 `test_obligations`。
 
 以下六项仍为硬门槛，必须 `matched`：
 
 - `authentication_closure`
 - `api_contract_closure`
 - `ack_durability`（物理 ACK 或满足本文件条件的持久化逻辑 ACK）
-- `capacity_continuity`
+- `capacity_continuity`，官方或 empirical 证据时必须 `matched`；仅有可信 secondary lower-bound 且下界足以证明 10240 raw bytes 时可为 `test_required`
 - `identity_isolation`
 - `artifact_consistency`
 
@@ -44,6 +44,8 @@
 - `pagination_contract`，仅限 cursor expiry、并发新增/删除和快照语义；请求参数、
   下一页字段和终止条件仍必须由官方契约确认；
 - `restart_cleanup`。
+
+此外 `capacity_continuity` 仅在 `carrier-capacity-selection.md` 规定的 secondary-only 特例下允许 `test_required`；没有任何证据证明至少 10240 raw bytes 时必须 `unmatched`。
 
 ## 2. 认证闭包
 
@@ -138,7 +140,7 @@ endpoint 接受的完整认证请求。证明 token provenance、签发 client�
 
 ## 6. 容量与连续性
 
-从所有 carrier 字段、请求体、数组、批大小、资源、速率和上传层限制中选择真实瓶颈。
+完整执行 `carrier-capacity-selection.md`。从所有 metadata 字段、正文/media/blob surface、请求体、数组、批大小、资源、速率和上传层限制中选择真实瓶颈。列表只需发现 stable ID 与 routing metadata，payload 可由 bounded direct-get/download 读取。必须先淘汰 `safe_raw_payload_bytes < 10240` 的候选，再在其余硬条件满足的候选中最大化安全原始容量；不得因为小字段 list-visible 或更易实现而选择它。
 安全 raw chunk 必须显式计算：
 
 ```text
@@ -153,6 +155,8 @@ effective_limit
 不得硬编码任意小分片。若使用 resumable/session upload，另行确认 initiation、session
 URI、transport chunk alignment/min/max、offset/range、progress/status probe、
 finalize、retry、expiry；不得与应用层 envelope chunk 混为一层。
+
+官方未声明精确上限时，官方或非官方可复核的成功大小按 lower bound 记录。例如证据证明支持 100 MiB 单文件，就至少形成 100 MiB 候选下界，不能因“最大值未知”退回 90 字节 metadata。secondary-only 证据不得冒充精确上限或 `proven_feasible`，必须生成有界真实平台 create/upload→direct-get/download→SHA-256→cleanup 义务。
 
 记录 rate limit、`Retry-After`、high/low watermark、TTL、rotation/compaction、
 generation handover 和 stale cleanup，证明长期运行不会无界积累。

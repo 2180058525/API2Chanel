@@ -11,13 +11,13 @@
 - 平台名称与可选 API 家族/版本；
 - 用户提供的官方 URL、文档文本或本地 schema；
 - 绝对 `run_dir`；
-- `references/output-contracts.md` 与 `references/strict-feasibility-audit.md`。
+- `references/output-contracts.md`、`references/strict-feasibility-audit.md` 与 `references/carrier-capacity-selection.md`。
 
 ## 输出与写入范围
 
 创建 `api_info.json`，写入：
 
-- 平台、protocol 候选、listener name 候选、API version 和 base URLs；
+- 平台、唯一 canonical `protocol`、唯一 `listener_name`、API version 和 base URLs；`protocol`/`listener_name` 必须在本阶段按 output contract 定稿，不把多个候选留给下游重新命名；
 - `analysis.discovery`；
 - `analysis.sources`；
 - `analysis.resource_catalog_coverage`；
@@ -27,7 +27,7 @@
 - `analysis.official_verification`；
 - 初始 `feasibility`，默认 `feasible=false`、`tier=null`、`status=pending`。
 
-为后续字段创建空结构，但不得提前声称完成：`selected_apis`、`auth`、`credential_model`、`carrier_contract`、`state_transitions`、ACK/cleanup/durable/mock contracts。
+为后续字段创建空结构，但不得提前声称完成：`selected_apis`、`temporal_contract`、`auth`、`credential_model`、`carrier_contract`、`state_transitions`、ACK/cleanup/durable/mock contracts。
 
 ## 强制发现顺序
 
@@ -47,18 +47,20 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
 
 ### 2. 再到当前官网验证是否过时
 
-只使用当前官方开发者文档、官方 OpenAPI/schema、官方 SDK 类型和官方 changelog 判断时效性。先固定本次覆盖的 API 家族和当前版本，再验证：
+只使用当前官方开发者文档、官方 OpenAPI/schema、官方 SDK 类型和官方 changelog 判断 endpoint、schema、认证与权限的时效性。容量信息适用 `carrier-capacity-selection.md` 的证据例外：官方没有精确上限时必须继续寻找官方下界、可复现实测和可信非官方下界，不能把“未声明最大值”当成零容量。先固定本次覆盖的 API 家族和当前版本，再验证：
 
 - API version、base URL、endpoint path/method 与资源对象目录；
 - security scheme、授权方式、token/refresh primitive；
 - 主要 create/write request 与 success response；
 - list/search/poll 的分页请求、响应 cursor 和终止条件；
 - delete/trash/update 等 ACK 终态；
-- payload、request、page、batch、upload 和 rate capacity 的真实限制。
+- payload、request、page、batch、upload 和 rate capacity 的精确上限或可证明下界；同时检查 JSON/text field、metadata、文件正文、raw/media body、multipart/blob 与 resumable upload 等全部 payload surface。
 
 有界抽样只用于确认 spec 是否当前；任何被后续资源图、模型、认证、分页、容量、ACK、恢复或清理实际使用的事实都必须展开到官方可验证的精确字段。
 
 官方 example 只能证明示例形态，不能证明 minimum、maximum、required 或 nullable。未知事实写为 `unknown`，不得猜测。
+
+容量是唯一允许使用 secondary evidence 补充的事实类别。非官方资料必须标记 `secondary_lower_bound`、保留 URL/访问日期/适用版本并形成真实平台验证义务；它不能覆盖官方 operation 或 schema。一个被证明支持 100 MiB 单文件的接口，其候选容量下界至少为 100 MiB，即使资料没有声称这是最大值。
 
 ### 3. 严格选择事实来源分支
 
@@ -101,10 +103,11 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
 
 - method、path、base URL、API version；
 - headers、path/query 参数、content type 和 body schema；
+- 所有日期/时间/持续时间字段的表示法、精确单位、时区、包含/排除边界、默认值以及 start/end 或 min/max 的平台拒绝条件；`timestamp` 不是合法的完整类型说明，必须写成例如 Unix epoch milliseconds、Unix epoch seconds 或 RFC3339 with offset；
 - required、conditional-required、writable、read-only、nullable；
 - 所有成功状态码、响应嵌套和后续可能消费的字段；
 - stable ID、parent、payload、routing、cursor 和 terminal 字段；
-- pagination、capacity、visibility-after-write、state effects；
+- pagination、capacity、visibility-after-write、state effects；capacity 必须区分 exact limit 与 lower bound，记录证据等级和可执行 probe 义务；
 - 影响控制流的 401/403/404/409/429/5xx 等错误分类；
 - 权限/scopes 和直接证据 URL。
 
@@ -132,8 +135,9 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
 - 官网已完成时效性判断并选定唯一 `contract_source`；
 - API 家族、版本和全部 endpoint 枚举范围明确；
 - 全部一等资源候选可从 operation index 追溯；
-- create/list/get、认证、pagination、ACK 和 capacity 的候选 primitive 有详细契约或明确 unknown；
+- create/list/get、认证、pagination、ACK 和 capacity 的候选 primitive 有详细契约或明确 unknown；所有 payload surface 均已枚举，至少有一个候选的可证明安全原始容量达到 10240 字节，或明确记录当前不可行 blocker；
 - `api_info.json` 是有效 JSON，所有证据使用直接 URL，不使用 `source_id/source_ids`。
+- 候选 operation 中出现的时间字段均有官方单位与格式证据；无法确认时保留 blocker，禁止把不同单位字段视为可直接复制。
 
 ## 失败与回退
 

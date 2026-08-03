@@ -283,7 +283,12 @@ def validate(data: dict[str, Any], templates: dict[str, Any]) -> list[str]:
         errors.append("topology_match.blockers must be a string array")
 
     if not errors:
-        expected = recompute_topology_match(data, templates)
+        selected_topology = topology_match.get("topology")
+        expected = recompute_topology_match(
+            data,
+            templates,
+            selected_topology if isinstance(selected_topology, str) else None,
+        )
         if topology_match != expected:
             errors.append("topology_match does not equal deterministic recomputation")
     return errors

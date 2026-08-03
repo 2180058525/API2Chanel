@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -24,15 +25,19 @@ HARNESS_GO = r'''
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"plugin"
 	"sort"
+	"sync"
 	"time"
 
 	adaptix "github.com/Adaptix-Framework/axc2"
@@ -50,10 +55,38 @@ type FakeTeamserver struct {
 	TaskQueued   bool
 	TaskTarget   int
 	TasksQueued  int
+	RegularTasksQueued int
 	NextTaskAt   time.Time
 	TaskUpdates  []adaptix.TaskData
 	TaskUpdateIDs map[string]bool
 	ProcessErrors []string
+	TaskMu sync.Mutex
+	HostedTasks map[string][]adaptix.TaskData
+	RunningTasks map[string]map[string]adaptix.TaskData
+	TaskLifecycle []map[string]any
+	TaskDispatchBatches [][]string
+	RegularTaskPreparing bool
+	MultipartBytes int
+	MultipartFixtureSizes []int
+	MultipartFixtureIndex int
+	MultipartFixturesCompleted int
+	MultipartQueued bool
+	MultipartStage string
+	MultipartDeferredTask *adaptix.TaskData
+	MultipartHelperTaskIDs map[string]bool
+	MultipartUploadTaskID string
+	MultipartCatTaskID string
+	MultipartRmTaskID string
+	MultipartDownloadData map[string][]byte
+	MultipartPayload string
+	MultipartPayloadSHA256 string
+	MultipartRemotePath string
+	AgentOutputDir string
+	MultipartFilePath string
+	MultipartFileVerified bool
+	MultipartCatVerified bool
+	MultipartResultVerified bool
+	MultipartFailure string
 }
 
 func NewFakeTeamserver(hosted []byte) *FakeTeamserver {
@@ -64,6 +97,10 @@ func NewFakeTeamserver(hosted []byte) *FakeTeamserver {
 		Hosted:       hosted,
 		ExtenderData: map[string]map[string][]byte{},
 		TaskUpdateIDs: map[string]bool{},
+		HostedTasks: map[string][]adaptix.TaskData{},
+		RunningTasks: map[string]map[string]adaptix.TaskData{},
+		MultipartHelperTaskIDs: map[string]bool{},
+		MultipartDownloadData: map[string][]byte{},
 	}
 }
 
@@ -133,38 +170,288 @@ func (ts *FakeTeamserver) TsAgentSetTick(agentId string, listenerName string) er
 	return nil
 }
 
-func (ts *FakeTeamserver) TsAgentGetHostedAll(agentId string, maxDataSize int) ([]byte, error) {
-	if ts.AgentExt != nil && ts.TaskCommand != "" && ts.TasksQueued < ts.TaskTarget {
-		if ts.TasksQueued > 0 {
-			if len(ts.TaskUpdateIDs) < ts.TasksQueued || time.Now().Before(ts.NextTaskAt) {
-				return []byte{}, nil
-			}
+func (ts *FakeTeamserver) encodeTasks(agent adaptix.AgentData, tasks []adaptix.TaskData) ([]byte, error) {
+	packed, err := ts.AgentExt.PackTasks(agent, tasks)
+	if err != nil {
+		return nil, err
+	}
+	return ts.AgentExt.Encrypt(packed, agent.SessionKey)
+}
+
+func (ts *FakeTeamserver) recordTaskLifecycleLocked(event string, task adaptix.TaskData) {
+	ts.TaskLifecycle = append(ts.TaskLifecycle, map[string]any{
+		"event": event,
+		"agent_id": task.AgentId,
+		"task_id": task.TaskId,
+		"command_line": task.CommandLine,
+		"sync": task.Sync,
+		"data_size": len(task.Data),
+	})
+}
+
+func (ts *FakeTeamserver) enqueueTask(agentId string, cmdline string, client string, taskData adaptix.TaskData) {
+	ts.TaskMu.Lock()
+	defer ts.TaskMu.Unlock()
+	if taskData.AgentId == "" {
+		taskData.AgentId = agentId
+	}
+	if taskData.TaskId == "" {
+		taskData.TaskId = fmt.Sprintf("%08x", 0x44440000+ts.TasksQueued)
+	}
+	if taskData.CommandLine == "" {
+		taskData.CommandLine = cmdline
+	}
+	if taskData.Client == "" {
+		taskData.Client = client
+	}
+	if taskData.StartDate == 0 {
+		taskData.StartDate = time.Now().Unix()
+	}
+	ts.HostedTasks[taskData.AgentId] = append(ts.HostedTasks[taskData.AgentId], taskData)
+	ts.TasksQueued++
+	ts.TaskQueued = true
+	ts.recordTaskLifecycleLocked("created", taskData)
+}
+
+func (ts *FakeTeamserver) dequeueAvailable(agentId string, availableSize int) []adaptix.TaskData {
+	ts.TaskMu.Lock()
+	defer ts.TaskMu.Unlock()
+	queue := ts.HostedTasks[agentId]
+	used := 0
+	count := 0
+	for count < len(queue) {
+		task := queue[count]
+		// Match Teamserver.extractHostedTasks: equality does not fit.
+		if availableSize <= 0 || used+len(task.Data) >= availableSize {
+			break
 		}
+		used += len(task.Data)
+		count++
+		if task.Sync || task.Type == adaptix.TASK_TYPE_BROWSER {
+			if ts.RunningTasks[agentId] == nil {
+				ts.RunningTasks[agentId] = map[string]adaptix.TaskData{}
+			}
+			ts.RunningTasks[agentId][task.TaskId] = task
+		}
+		ts.recordTaskLifecycleLocked("sent", task)
+	}
+	if count == 0 {
+		return nil
+	}
+	tasks := append([]adaptix.TaskData(nil), queue[:count]...)
+	ts.HostedTasks[agentId] = append([]adaptix.TaskData(nil), queue[count:]...)
+	ids := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		ids = append(ids, task.TaskId)
+	}
+	ts.TaskDispatchBatches = append(ts.TaskDispatchBatches, ids)
+	return tasks
+}
+
+func (ts *FakeTeamserver) prepareMultipartFixture(agent adaptix.AgentData) error {
+	ts.TaskMu.Lock()
+	if len(ts.MultipartFixtureSizes) == 0 || ts.MultipartFixtureIndex >= len(ts.MultipartFixtureSizes) || ts.MultipartStage != "" {
+		ts.TaskMu.Unlock()
+		return nil
+	}
+	ts.MultipartBytes = ts.MultipartFixtureSizes[ts.MultipartFixtureIndex]
+	ts.MultipartFileVerified = false
+	ts.MultipartCatVerified = false
+	ts.MultipartResultVerified = false
+	ts.MultipartStage = "preparing_upload"
+	ts.TaskMu.Unlock()
+
+	payload := make([]byte, ts.MultipartBytes)
+	alphabet := []byte("API2Chanel-multipart-fixture-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n")
+	for index := range payload {
+		payload[index] = alphabet[index%len(alphabet)]
+	}
+	sum := sha256.Sum256(payload)
+	ts.MultipartPayload = string(payload)
+	ts.MultipartPayloadSHA256 = fmt.Sprintf("%x", sum)
+	ts.MultipartRemotePath = fmt.Sprintf("api2chanel_multipart_fixture_%d.txt", ts.MultipartFixtureIndex+1)
+	if ts.AgentOutputDir != "" {
+		ts.MultipartFilePath = filepath.Join(ts.AgentOutputDir, ts.MultipartRemotePath)
+	}
+	upload, _, err := ts.AgentExt.CreateCommand(agent, map[string]any{
+		"command": "upload",
+		"remote_path": ts.MultipartRemotePath,
+		"local_file": base64.StdEncoding.EncodeToString(payload),
+		"message": "e2e multipart upload",
+	})
+	if err != nil {
+		ts.TaskMu.Lock()
+		ts.MultipartFailure = "create upload: " + err.Error()
+		ts.MultipartStage = "failed"
+		ts.TaskMu.Unlock()
+		return err
+	}
+	upload.TaskId = fmt.Sprintf("%08x", 0x33334444+ts.MultipartFixtureIndex*3)
+	upload.AgentId = agent.Id
+	upload.CommandLine = "upload"
+	ts.TaskMu.Lock()
+	ts.MultipartUploadTaskID = upload.TaskId
+	ts.MultipartDeferredTask = &upload
+	ts.MultipartStage = "memory_queued"
+	ts.TaskMu.Unlock()
+	return nil
+}
+
+func (ts *FakeTeamserver) queueMultipartCat(agent adaptix.AgentData) error {
+	catTask, _, err := ts.AgentExt.CreateCommand(agent, map[string]any{
+		"command": "download",
+		"file": ts.MultipartRemotePath,
+		"message": "e2e capacity download",
+	})
+	if err != nil {
+		return err
+	}
+	catTask.TaskId = fmt.Sprintf("%08x", 0x33334445+ts.MultipartFixtureIndex*3)
+	catTask.AgentId = agent.Id
+	catTask.CommandLine = "download"
+	ts.TaskMu.Lock()
+	ts.MultipartCatTaskID = catTask.TaskId
+	ts.MultipartStage = "download_queued"
+	ts.TaskMu.Unlock()
+	ts.TsTaskCreate(agent.Id, "download "+ts.MultipartRemotePath, "", catTask)
+	return nil
+}
+
+func (ts *FakeTeamserver) queueMultipartRm(agent adaptix.AgentData) error {
+	rmTask, _, err := ts.AgentExt.CreateCommand(agent, map[string]any{
+		"command": "rm",
+		"path": ts.MultipartRemotePath,
+		"message": "e2e multipart cleanup",
+	})
+	if err != nil {
+		return err
+	}
+	rmTask.TaskId = fmt.Sprintf("%08x", 0x33334446+ts.MultipartFixtureIndex*3)
+	rmTask.AgentId = agent.Id
+	rmTask.CommandLine = "rm"
+	ts.TaskMu.Lock()
+	ts.MultipartRmTaskID = rmTask.TaskId
+	ts.MultipartStage = "rm_queued"
+	ts.TaskMu.Unlock()
+	ts.TsTaskCreate(agent.Id, "rm "+ts.MultipartRemotePath, "", rmTask)
+	return nil
+}
+
+func (ts *FakeTeamserver) verifyMultipartFile() error {
+	if ts.MultipartFilePath == "" {
+		return errors.New("multipart file path is unavailable")
+	}
+	content, err := os.ReadFile(ts.MultipartFilePath)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(content)
+	actual := fmt.Sprintf("%x", sum)
+	if len(content) != ts.MultipartBytes || actual != ts.MultipartPayloadSHA256 {
+		return fmt.Errorf(
+			"uploaded file mismatch: got_bytes=%d want_bytes=%d got_sha256=%s want_sha256=%s",
+			len(content), ts.MultipartBytes, actual, ts.MultipartPayloadSHA256,
+		)
+	}
+	return nil
+}
+
+func (ts *FakeTeamserver) releaseDeferredMultipartTask(dispatched []adaptix.TaskData) {
+	ts.TaskMu.Lock()
+	if ts.MultipartStage != "memory_queued" || ts.MultipartDeferredTask == nil {
+		ts.TaskMu.Unlock()
+		return
+	}
+	helperSent := false
+	for _, task := range dispatched {
+		if ts.MultipartHelperTaskIDs[task.TaskId] {
+			helperSent = true
+			break
+		}
+	}
+	if !helperSent {
+		ts.TaskMu.Unlock()
+		return
+	}
+	deferred := *ts.MultipartDeferredTask
+	ts.MultipartDeferredTask = nil
+	ts.MultipartStage = "upload_queued"
+	ts.MultipartQueued = true
+	ts.TaskMu.Unlock()
+	// The real command path invokes TsTaskCreate only after CreateCommand
+	// returns.  Deferring this until the helper has been pulled deterministically
+	// exercises the production interleaving window instead of atomically packing
+	// COMMAND_SAVEMEMORY and COMMAND_UPLOAD.
+	ts.TsTaskCreate(deferred.AgentId, deferred.CommandLine, "", deferred)
+}
+
+func (ts *FakeTeamserver) maybeQueueRegularTask(agent adaptix.AgentData) error {
+	ts.TaskMu.Lock()
+	if ts.TaskCommand == "" || ts.RegularTasksQueued >= ts.TaskTarget || ts.RegularTaskPreparing {
+		ts.TaskMu.Unlock()
+		return nil
+	}
+	if len(ts.MultipartFixtureSizes) > 0 && ts.MultipartStage != "complete" {
+		ts.TaskMu.Unlock()
+		return nil
+	}
+	if ts.RegularTasksQueued > 0 {
+		previousID := fmt.Sprintf("%08x", 0x11112222+ts.RegularTasksQueued-1)
+		if !ts.TaskUpdateIDs[previousID] || time.Now().Before(ts.NextTaskAt) {
+			ts.TaskMu.Unlock()
+			return nil
+		}
+	}
+	index := ts.RegularTasksQueued
+	ts.RegularTaskPreparing = true
+	ts.TaskMu.Unlock()
+
+	task, _, err := ts.AgentExt.CreateCommand(agent, map[string]any{
+		"command": ts.TaskCommand,
+		"message": fmt.Sprintf("e2e codec task %d", index+1),
+	})
+	if err != nil {
+		ts.TaskMu.Lock()
+		ts.RegularTaskPreparing = false
+		ts.TaskMu.Unlock()
+		return err
+	}
+	task.TaskId = fmt.Sprintf("%08x", 0x11112222+index)
+	task.AgentId = agent.Id
+	task.CommandLine = ts.TaskCommand
+	ts.TsTaskCreate(agent.Id, ts.TaskCommand, "", task)
+	ts.TaskMu.Lock()
+	ts.RegularTasksQueued++
+	ts.RegularTaskPreparing = false
+	ts.TaskMu.Unlock()
+	return nil
+}
+
+func (ts *FakeTeamserver) TsAgentGetHostedAll(agentId string, maxDataSize int) ([]byte, error) {
+	if ts.AgentExt != nil && ts.TaskCommand != "" {
 		agent, ok := ts.Agents[agentId]
 		if !ok {
 			return nil, fmt.Errorf("agent %s not found for task generation", agentId)
 		}
-		task, _, err := ts.AgentExt.CreateCommand(agent, map[string]any{
-			"command": ts.TaskCommand,
-			"message": fmt.Sprintf("e2e codec task %d", ts.TasksQueued+1),
-		})
+		if err := ts.prepareMultipartFixture(agent); err != nil {
+			return nil, err
+		}
+		if err := ts.maybeQueueRegularTask(agent); err != nil {
+			return nil, err
+		}
+		tasks, err := ts.TsTaskGetAvailableAll(agentId, maxDataSize)
 		if err != nil {
 			return nil, err
 		}
-		task.TaskId = fmt.Sprintf("%08x", 0x11112222+ts.TasksQueued)
-		task.AgentId = agentId
-		task.CommandLine = ts.TaskCommand
-		packed, err := ts.AgentExt.PackTasks(agent, []adaptix.TaskData{task})
+		if len(tasks) == 0 {
+			return []byte{}, nil
+		}
+		encoded, err := ts.encodeTasks(agent, tasks)
 		if err != nil {
 			return nil, err
 		}
-		encrypted, err := ts.AgentExt.Encrypt(packed, agent.SessionKey)
-		if err != nil {
-			return nil, err
-		}
-		ts.TasksQueued++
-		ts.TaskQueued = ts.TasksQueued > 0
-		return encrypted, nil
+		ts.releaseDeferredMultipartTask(tasks)
+		return encoded, nil
 	}
 	if len(ts.Hosted) == 0 {
 		return []byte{}, nil
@@ -231,6 +518,12 @@ func (ts *FakeTeamserver) TsAgentUpdateDataPartial(agentId string, updateData in
 	return nil
 }
 func (ts *FakeTeamserver) TsAgentBuildExecute(builderId string, workingDir string, program string, args ...string) error {
+	cmd := exec.Command(program, args...)
+	cmd.Dir = workingDir
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%v: %s", err, string(output))
+	}
 	return nil
 }
 func (ts *FakeTeamserver) TsAgentBuildLog(builderId string, status int, message string) error { return nil }
@@ -243,27 +536,156 @@ func (ts *FakeTeamserver) TsGetPivotInfoByName(pivotName string) (string, string
 func (ts *FakeTeamserver) TsGetPivotInfoById(pivotId string) (string, string, string) { return "", "", "" }
 func (ts *FakeTeamserver) TsPivotDelete(pivotId string) error { return nil }
 func (ts *FakeTeamserver) TsTaskCreate(agentId string, cmdline string, client string, taskData adaptix.TaskData) {
+	ts.TaskMu.Lock()
+	if ts.MultipartStage == "preparing_upload" && !taskData.Sync {
+		ts.MultipartHelperTaskIDs[taskData.TaskId] = true
+	}
+	ts.TaskMu.Unlock()
+	ts.enqueueTask(agentId, cmdline, client, taskData)
 }
 func (ts *FakeTeamserver) TsTaskUpdate(agentId string, data adaptix.TaskData) {
-	ts.TaskUpdates = append(ts.TaskUpdates, data)
-	if data.TaskId == "" || ts.TaskUpdateIDs[data.TaskId] {
+	if data.TaskId == "" {
 		return
 	}
+	ts.TaskMu.Lock()
+	running, ok := ts.RunningTasks[agentId][data.TaskId]
+	if !ok {
+		rejected := data
+		rejected.AgentId = agentId
+		ts.recordTaskLifecycleLocked("update_rejected_not_running", rejected)
+		ts.TaskMu.Unlock()
+		return
+	}
+	if data.TaskId == ts.MultipartCatTaskID && !data.Completed {
+		data.AgentId = agentId
+		ts.recordTaskLifecycleLocked("download_progress", running)
+		ts.TaskMu.Unlock()
+		return
+	}
+	delete(ts.RunningTasks[agentId], data.TaskId)
+	data.AgentId = agentId
+	ts.TaskUpdates = append(ts.TaskUpdates, data)
 	ts.TaskUpdateIDs[data.TaskId] = true
-	if len(ts.TaskUpdateIDs) == 1 {
+	ts.recordTaskLifecycleLocked("updated", running)
+	uploadDone := data.TaskId == ts.MultipartUploadTaskID && data.Completed
+	catDone := data.TaskId == ts.MultipartCatTaskID && data.Completed
+	rmDone := data.TaskId == ts.MultipartRmTaskID && data.Completed
+	if data.TaskId == "11112222" {
 		// Keep the second task unavailable long enough for the agent to enter one
 		// genuine no-output Sleep cycle. This catches seconds/milliseconds bugs.
 		ts.NextTaskAt = time.Now().Add(3 * time.Second)
 	}
+	ts.TaskMu.Unlock()
+
+	agent, exists := ts.Agents[agentId]
+	if !exists {
+		return
+	}
+	if uploadDone {
+		if err := ts.verifyMultipartFile(); err != nil {
+			ts.TaskMu.Lock()
+			ts.MultipartFailure = "upload verification: " + err.Error()
+			ts.MultipartStage = "failed"
+			ts.TaskMu.Unlock()
+			return
+		}
+		ts.TaskMu.Lock()
+		ts.MultipartFileVerified = true
+		ts.MultipartStage = "upload_completed"
+		ts.TaskMu.Unlock()
+		if err := ts.queueMultipartCat(agent); err != nil {
+			ts.TaskMu.Lock()
+			ts.MultipartFailure = "create cat: " + err.Error()
+			ts.MultipartStage = "failed"
+			ts.TaskMu.Unlock()
+		}
+		return
+	}
+	if catDone {
+		ts.TaskMu.Lock()
+		if !ts.MultipartResultVerified && ts.MultipartFailure == "" {
+			ts.MultipartFailure = "download completed without full length/hash verification"
+		}
+		ts.MultipartStage = "download_completed"
+		ts.TaskMu.Unlock()
+		if err := ts.queueMultipartRm(agent); err != nil {
+			ts.TaskMu.Lock()
+			ts.MultipartFailure = "create rm: " + err.Error()
+			ts.MultipartStage = "failed"
+			ts.TaskMu.Unlock()
+		}
+		return
+	}
+	if rmDone {
+		ts.TaskMu.Lock()
+		if !ts.MultipartResultVerified && ts.MultipartFailure == "" {
+			ts.MultipartFailure = "cleanup completed without verified upload/download round trip"
+			ts.MultipartStage = "failed"
+		} else if ts.MultipartFailure == "" {
+			ts.MultipartFixturesCompleted++
+			ts.MultipartFixtureIndex++
+			if ts.MultipartFixtureIndex < len(ts.MultipartFixtureSizes) {
+				ts.MultipartStage = ""
+				ts.MultipartDeferredTask = nil
+			} else {
+				ts.MultipartStage = "complete"
+			}
+		}
+		ts.TaskMu.Unlock()
+	}
 }
 func (ts *FakeTeamserver) TsTaskGetAvailableAll(agentId string, availableSize int) ([]adaptix.TaskData, error) {
-	return nil, nil
+	if _, ok := ts.Agents[agentId]; !ok {
+		return nil, fmt.Errorf("agent %s not found for task retrieval", agentId)
+	}
+	return ts.dequeueAvailable(agentId, availableSize), nil
+}
+func (ts *FakeTeamserver) taskQueueSnapshot() (map[string][]string, map[string][]string) {
+	ts.TaskMu.Lock()
+	defer ts.TaskMu.Unlock()
+	hosted := map[string][]string{}
+	running := map[string][]string{}
+	for agentId, tasks := range ts.HostedTasks {
+		for _, task := range tasks {
+			hosted[agentId] = append(hosted[agentId], task.TaskId)
+		}
+	}
+	for agentId, tasks := range ts.RunningTasks {
+		for taskId := range tasks {
+			running[agentId] = append(running[agentId], taskId)
+		}
+		sort.Strings(running[agentId])
+	}
+	return hosted, running
 }
 func (ts *FakeTeamserver) TsDownloadAdd(agentId string, fileId string, fileName string, fileSize int64) error {
+	ts.TaskMu.Lock()
+	ts.MultipartDownloadData[fileId] = []byte{}
+	ts.TaskMu.Unlock()
 	return nil
 }
-func (ts *FakeTeamserver) TsDownloadUpdate(fileId string, state int, data []byte) error { return nil }
-func (ts *FakeTeamserver) TsDownloadClose(fileId string, reason int) error { return nil }
+func (ts *FakeTeamserver) TsDownloadUpdate(fileId string, state int, data []byte) error {
+	ts.TaskMu.Lock()
+	ts.MultipartDownloadData[fileId] = append(ts.MultipartDownloadData[fileId], data...)
+	ts.TaskMu.Unlock()
+	return nil
+}
+func (ts *FakeTeamserver) TsDownloadClose(fileId string, reason int) error {
+	ts.TaskMu.Lock()
+	content := append([]byte(nil), ts.MultipartDownloadData[fileId]...)
+	delete(ts.MultipartDownloadData, fileId)
+	sum := sha256.Sum256(content)
+	actual := fmt.Sprintf("%x", sum)
+	if len(content) == ts.MultipartBytes && actual == ts.MultipartPayloadSHA256 {
+		ts.MultipartCatVerified = true
+		ts.MultipartResultVerified = ts.MultipartFileVerified
+		ts.MultipartFailure = ""
+	} else {
+		ts.MultipartFailure = fmt.Sprintf("download mismatch: got=%d/%s want=%d/%s", len(content), actual, ts.MultipartBytes, ts.MultipartPayloadSHA256)
+	}
+	ts.TaskMu.Unlock()
+	return nil
+}
 func (ts *FakeTeamserver) TsDownloadSave(agentId string, fileId string, filename string, content []byte) error {
 	return nil
 }
@@ -339,6 +761,14 @@ func main() {
 	agentPluginPath := flag.String("agent-plugin", "", "agent_beacon.so for true task codec assertions")
 	agentModuleDir := flag.String("agent-module-dir", "", "agent module dist directory")
 	taskCodecCommand := flag.String("task-codec-command", "", "beacon command to encode/decode through the channel")
+	multipartBytes := flag.Int("multipart-bytes", 0, "deterministic upload/download fixture size; zero disables the capacity driver")
+	multipartMultichunkBytes := flag.Int("multipart-multichunk-bytes", 0, "second fixture size that must cross the generated connector chunk boundary")
+	buildAgent := flag.Bool("build-agent", false, "build a Windows agent after listener.Start() using this listener profile")
+	agentConfigPath := flag.String("agent-config", "", "agent config JSON used with -build-agent")
+	listenerWatermark := flag.String("listener-watermark", "a1b2c3d4", "listener watermark hex for the generated transport profile")
+	agentWatermark := flag.String("agent-watermark", "be4c0149", "beacon agent watermark")
+	agentOutputDir := flag.String("agent-output-dir", "", "directory for the generated Windows agent")
+	agentResultOut := flag.String("agent-result-out", "", "write agent build result JSON as soon as the payload is ready")
 	flag.Parse()
 
 	if *pluginPath == "" || *moduleDir == "" || *listenerDir == "" {
@@ -357,9 +787,36 @@ func main() {
 	}
 
 	ts := NewFakeTeamserver(hosted)
+	ts.AgentOutputDir = *agentOutputDir
+	if *multipartBytes != 0 && (*multipartBytes < 10240 || *multipartBytes > 1024*1024) {
+		fmt.Fprintln(os.Stderr, "-multipart-bytes must be zero or between 10240 and 1048576")
+		os.Exit(2)
+	}
+	if *multipartMultichunkBytes != 0 && (*multipartMultichunkBytes < 10240 || *multipartMultichunkBytes > 1024*1024) {
+		fmt.Fprintln(os.Stderr, "-multipart-multichunk-bytes must be zero or between 10240 and 1048576")
+		os.Exit(2)
+	}
+	if *multipartMultichunkBytes != 0 && *multipartBytes == 0 {
+		fmt.Fprintln(os.Stderr, "-multipart-multichunk-bytes requires -multipart-bytes")
+		os.Exit(2)
+	}
+	if *multipartBytes != 0 {
+		ts.MultipartFixtureSizes = append(ts.MultipartFixtureSizes, *multipartBytes)
+	}
+	if *multipartMultichunkBytes != 0 {
+		ts.MultipartFixtureSizes = append(ts.MultipartFixtureSizes, *multipartMultichunkBytes)
+	}
+	if *buildAgent && !*startListener {
+		fmt.Fprintln(os.Stderr, "-build-agent requires -start so the payload is derived from a running listener instance")
+		os.Exit(2)
+	}
+	if *buildAgent && (*agentPluginPath == "" || *agentModuleDir == "" || *agentConfigPath == "" || *agentOutputDir == "" || *agentResultOut == "") {
+		fmt.Fprintln(os.Stderr, "-build-agent requires -agent-plugin, -agent-module-dir, -agent-config, -agent-output-dir, and -agent-result-out")
+		os.Exit(2)
+	}
 	if *agentPluginPath != "" {
-		if *agentModuleDir == "" || *taskCodecCommand == "" {
-			fmt.Fprintln(os.Stderr, "-agent-module-dir and -task-codec-command are required with -agent-plugin")
+		if *agentModuleDir == "" {
+			fmt.Fprintln(os.Stderr, "-agent-module-dir is required with -agent-plugin")
 			os.Exit(2)
 		}
 		agentPlug, err := plugin.Open(*agentPluginPath)
@@ -377,11 +834,13 @@ func main() {
 			fmt.Fprintln(os.Stderr, "agent InitPlugin has unexpected signature")
 			os.Exit(1)
 		}
-		agentPlugin := initAgentPlugin(ts, *agentModuleDir, "be4c0149")
+		agentPlugin := initAgentPlugin(ts, *agentModuleDir, *agentWatermark)
 		ts.AgentPlugin = agentPlugin
 		ts.AgentExt = agentPlugin.GetExtender()
-		ts.TaskCommand = *taskCodecCommand
-		ts.TaskTarget = 2
+		if *taskCodecCommand != "" {
+			ts.TaskCommand = *taskCodecCommand
+			ts.TaskTarget = 2
+		}
 	}
 	plug, err := plugin.Open(*pluginPath)
 	if err != nil {
@@ -423,10 +882,24 @@ func main() {
 		result["listener_data"] = listenerData
 		result["custom_data_b64"] = base64.StdEncoding.EncodeToString(customData)
 
-		profile, err := ext.GetProfile()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "listener get profile:", err)
-			os.Exit(1)
+		var profile []byte
+		if *startListener {
+			if err := ext.Start(); err != nil {
+				fmt.Fprintln(os.Stderr, "listener start:", err)
+				os.Exit(1)
+			}
+			result["started"] = true
+			profile, err = ext.GetProfile()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "listener get running profile:", err)
+				os.Exit(1)
+			}
+		} else {
+			profile, err = ext.GetProfile()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "listener get profile:", err)
+				os.Exit(1)
+			}
 		}
 		result["profile_size"] = len(profile)
 		if *profileOut != "" {
@@ -442,11 +915,64 @@ func main() {
 		}
 
 		if *startListener {
-			if err := ext.Start(); err != nil {
-				fmt.Fprintln(os.Stderr, "listener start:", err)
-				os.Exit(1)
+			if *buildAgent {
+				buildProfile := adaptix.BuildProfile{
+					BuilderId:   "standalone",
+					AgentConfig: string(mustRead(*agentConfigPath)),
+					ListenerProfiles: []adaptix.TransportProfile{{
+						Watermark: *listenerWatermark,
+						Profile:   profile,
+					}},
+				}
+				agentProfiles, err := ts.AgentPlugin.GenerateProfiles(buildProfile)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "GenerateProfiles:", err)
+					os.Exit(1)
+				}
+				payload, filename, err := ts.AgentPlugin.BuildPayload(buildProfile, agentProfiles)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "BuildPayload:", err)
+					os.Exit(1)
+				}
+				if err := os.MkdirAll(*agentOutputDir, 0o755); err != nil {
+					fmt.Fprintln(os.Stderr, "mkdir agent output:", err)
+					os.Exit(1)
+				}
+				outputPath := filepath.Join(*agentOutputDir, filename)
+				if err := os.WriteFile(outputPath, payload, 0o700); err != nil {
+					fmt.Fprintln(os.Stderr, "write agent payload:", err)
+					os.Exit(1)
+				}
+				agentBuild := map[string]any{
+					"generated":           true,
+					"filename":            filename,
+					"output_path":         outputPath,
+					"payload_size":        len(payload),
+					"agent_profile_count": len(agentProfiles),
+					"listener_started":    true,
+					"profile_obtained_after_start": true,
+					"profile_source":      "running_listener_instance",
+				}
+				result["agent_build"] = agentBuild
+				readyBytes, err := json.MarshalIndent(agentBuild, "", "  ")
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "marshal agent result:", err)
+					os.Exit(1)
+				}
+				if err := os.MkdirAll(filepath.Dir(*agentResultOut), 0o755); err != nil {
+					fmt.Fprintln(os.Stderr, "mkdir agent result:", err)
+					os.Exit(1)
+				}
+				resultTmp := *agentResultOut + ".tmp"
+				if err := os.WriteFile(resultTmp, readyBytes, 0o600); err != nil {
+					fmt.Fprintln(os.Stderr, "write agent result:", err)
+					os.Exit(1)
+				}
+				if err := os.Rename(resultTmp, *agentResultOut); err != nil {
+					fmt.Fprintln(os.Stderr, "publish agent result:", err)
+					os.Exit(1)
+				}
 			}
-			result["started"] = true
 			if *holdSeconds > 0 {
 				time.Sleep(time.Duration(*holdSeconds) * time.Second)
 			}
@@ -458,6 +984,13 @@ func main() {
 		}
 	}
 
+	regularTaskUpdates := 0
+	for index := 0; index < ts.TaskTarget; index++ {
+		if ts.TaskUpdateIDs[fmt.Sprintf("%08x", 0x11112222+index)] {
+			regularTaskUpdates++
+		}
+	}
+	hostedTasks, runningTasks := ts.taskQueueSnapshot()
 	result["fake_teamserver"] = map[string]any{
 		"agents":        ts.Agents,
 		"processed":     ts.Processed,
@@ -465,10 +998,31 @@ func main() {
 		"extender_data": ts.ExtenderData,
 		"task_queued":   ts.TaskQueued,
 		"tasks_queued":  ts.TasksQueued,
+		"regular_tasks_queued": ts.RegularTasksQueued,
+		"regular_task_updates": regularTaskUpdates,
 		"task_target":   ts.TaskTarget,
 		"task_updates":  ts.TaskUpdates,
 		"task_update_ids": ts.TaskUpdateIDs,
 		"process_errors": ts.ProcessErrors,
+		"hosted_tasks": hostedTasks,
+		"running_tasks": runningTasks,
+		"task_lifecycle": ts.TaskLifecycle,
+		"task_dispatch_batches": ts.TaskDispatchBatches,
+		"multipart_bytes": ts.MultipartBytes,
+		"multipart_fixture_sizes": ts.MultipartFixtureSizes,
+		"multipart_fixtures_completed": ts.MultipartFixturesCompleted,
+		"multipart_queued": ts.MultipartQueued,
+		"multipart_stage": ts.MultipartStage,
+		"multipart_helper_task_ids": ts.MultipartHelperTaskIDs,
+		"multipart_upload_task_id": ts.MultipartUploadTaskID,
+		"multipart_cat_task_id": ts.MultipartCatTaskID,
+		"multipart_rm_task_id": ts.MultipartRmTaskID,
+		"multipart_payload_sha256": ts.MultipartPayloadSHA256,
+		"multipart_remote_path": ts.MultipartRemotePath,
+		"multipart_file_verified": ts.MultipartFileVerified,
+		"multipart_cat_verified": ts.MultipartCatVerified,
+		"multipart_result_verified": ts.MultipartResultVerified,
+		"multipart_failure": ts.MultipartFailure,
 	}
 	encoded, _ := json.MarshalIndent(result, "", "  ")
 	fmt.Println(string(encoded))
@@ -797,6 +1351,12 @@ def run_listener_harness(
     agent_plugin: Path | None = None,
     agent_module_dir: Path | None = None,
     task_codec_command: str = "",
+    multipart_bytes: int = 0,
+    multipart_multichunk_bytes: int = 0,
+    build_agent: bool = False,
+    agent_config: Path | None = None,
+    listener_watermark: str = "a1b2c3d4",
+    agent_watermark: str = "be4c0149",
 ) -> dict[str, Any]:
     harness_dir = work_dir / "harness"
     write_harness(harness_dir)
@@ -826,15 +1386,39 @@ def run_listener_harness(
     if hosted_b64:
         cmd.extend(["-hosted-b64", hosted_b64])
     if agent_plugin is not None:
-        if agent_module_dir is None or not task_codec_command:
-            raise WorkspaceError("agent_plugin requires agent_module_dir and task_codec_command")
+        if agent_module_dir is None:
+            raise WorkspaceError("agent_plugin requires agent_module_dir")
         cmd.extend([
             "-agent-plugin",
             str(agent_plugin),
             "-agent-module-dir",
             str(agent_module_dir),
-            "-task-codec-command",
-            task_codec_command,
+            "-agent-watermark",
+            agent_watermark,
+        ])
+        if task_codec_command:
+            cmd.extend(["-task-codec-command", task_codec_command])
+        if multipart_bytes:
+            cmd.extend(["-multipart-bytes", str(multipart_bytes)])
+        if multipart_multichunk_bytes:
+            cmd.extend(["-multipart-multichunk-bytes", str(multipart_multichunk_bytes)])
+    if build_agent:
+        if not start_listener:
+            raise WorkspaceError("build_agent requires start_listener")
+        if agent_plugin is None or agent_module_dir is None or agent_config is None:
+            raise WorkspaceError("build_agent requires agent_plugin, agent_module_dir, and agent_config")
+        agent_output_dir = work_dir / "agents"
+        agent_result_out = work_dir / "agent_ready.json"
+        cmd.extend([
+            "-build-agent",
+            "-agent-config",
+            str(agent_config),
+            "-listener-watermark",
+            listener_watermark,
+            "-agent-output-dir",
+            str(agent_output_dir),
+            "-agent-result-out",
+            str(agent_result_out),
         ])
     env = os.environ.copy()
     env.setdefault("GOPROXY", "https://proxy.golang.org,direct")
@@ -883,7 +1467,17 @@ def build_agent_resources(
     connector_files: list[Path],
     listener_source: Path,
     e2e_mock_port: int = 0,
+    cache_dir: Path | None = None,
 ) -> Path:
+    """Prepare a real beacon-agent distribution without rebuilding common objects per variant.
+
+    A multi-variant E2E invocation supplies one shared, ephemeral cache.  The
+    first worker builds the current framework plugin and the connector-specific
+    x64 object set once.  Every worker clones those immutable objects, removes
+    only its Connector x64 object, and recompiles that object with its unique
+    loopback Mock port.  Plugin BuildPayload remains responsible for compiling
+    config.o and linking the final payload from the running Listener profile.
+    """
     repo = repo_root_from_here()
     asset = repo / "LLM_CC" / "AdaptixC2" / "AdaptixServer" / "extenders" / "beacon_agent"
     if not asset.exists():
@@ -907,54 +1501,180 @@ def build_agent_resources(
     listener_meta_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(listener_source / "config.yaml", listener_meta_dir / "config.yaml")
 
-    if (agent_build / "go.mod").exists():
-        run_cmd(["go", "mod", "tidy"], agent_build, timeout=300)
-
     dist = agent_build / "dist"
-    dist.mkdir(parents=True, exist_ok=True)
-    for name in ["config.yaml", "ax_config.axs"]:
-        shutil.copy2(agent_build / name, dist / name)
+    beacon_root = agent_build / "src_beacon"
 
-    env = os.environ.copy()
-    env.setdefault("GOPROXY", "https://proxy.golang.org,direct")
-    env.setdefault("GOSUMDB", "sum.golang.org")
-    env.setdefault("GOTOOLCHAIN", "local")
-    env["GOEXPERIMENT"] = env.get("GOEXPERIMENT", "jsonv2,greenteagc")
-    run_cmd(
-        [
-            "go",
-            "build",
-            "-buildmode=plugin",
-            "-ldflags=-s -w",
-            "-o",
-            "./dist/agent_beacon.so",
-            "pl_main.go",
-            "pl_packer.go",
-            "pl_utils.go",
-            "pl_sideloading.go",
-        ],
-        agent_build,
-        timeout=300,
-        env=env,
-    )
-    make_command = ["make", "x64"]
-    if e2e_mock_port:
-        compiler = os.environ.get("CXX_X64", "x86_64-w64-mingw32-g++")
-        make_command.append(
-            f"CXX_X64={compiler} -DLLMCC_E2E_MOCK_PORT={e2e_mock_port}"
-        )
-    run_cmd(make_command, agent_build / "src_beacon", timeout=900)
-
-    for object_dir in sorted((agent_build / "src_beacon").glob("objects_*")):
-        if object_dir.is_dir():
-            target = dist / object_dir.name
+    def copy_object_dirs(source_root: Path, target_root: Path) -> None:
+        for object_dir in sorted(source_root.glob("objects_*")):
+            if not object_dir.is_dir():
+                continue
+            target = target_root / object_dir.name
             if target.exists():
                 shutil.rmtree(target)
-            shutil.copytree(object_dir, target)
+            shutil.copytree(object_dir, target, copy_function=shutil.copy2)
+
+    def build_full_base() -> None:
+        if (agent_build / "go.mod").exists():
+            run_cmd(["go", "mod", "tidy"], agent_build, timeout=300)
+
+        dist.mkdir(parents=True, exist_ok=True)
+        for name in ["config.yaml", "ax_config.axs"]:
+            shutil.copy2(agent_build / name, dist / name)
+
+        env = os.environ.copy()
+        env.setdefault("GOPROXY", "https://proxy.golang.org,direct")
+        env.setdefault("GOSUMDB", "sum.golang.org")
+        env.setdefault("GOTOOLCHAIN", "local")
+        env["GOEXPERIMENT"] = env.get("GOEXPERIMENT", "jsonv2,greenteagc")
+        run_cmd(
+            [
+                "go",
+                "build",
+                "-buildmode=plugin",
+                "-ldflags=-s -w",
+                "-o",
+                "./dist/agent_beacon.so",
+                "pl_main.go",
+                "pl_packer.go",
+                "pl_utils.go",
+                "pl_sideloading.go",
+            ],
+            agent_build,
+            timeout=300,
+            env=env,
+        )
+        run_cmd(["make", "x64"], beacon_root, timeout=900)
+        copy_object_dirs(beacon_root, dist)
+
+    connector_objects: list[str] = []
+    if cache_dir is None:
+        build_full_base()
+        if e2e_mock_port:
+            connector_objects = recompile_variant_connectors(
+                beacon_root,
+                connector_files,
+                e2e_mock_port,
+            )
+            copy_object_dirs(beacon_root, dist)
+        base_reused = False
+    else:
+        cache_dir = cache_dir.resolve()
+        cache_dist = cache_dir / "dist"
+        ready = cache_dir / "ready.json"
+        with agent_resource_cache_lock(cache_dir):
+            if not ready.exists() or not (cache_dist / "agent_beacon.so").exists():
+                if cache_dist.exists():
+                    shutil.rmtree(cache_dist)
+                build_full_base()
+                shutil.copytree(dist, cache_dist, copy_function=shutil.copy2)
+                ready.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": 1,
+                            "strategy": "shared_precompiled_agent_objects",
+                        },
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+
+        if dist.exists():
+            shutil.rmtree(dist)
+        shutil.copytree(cache_dist, dist, copy_function=shutil.copy2)
+        copy_object_dirs(dist, beacon_root)
+        connector_objects = recompile_variant_connectors(
+            beacon_root,
+            connector_files,
+            e2e_mock_port,
+        )
+        copy_object_dirs(beacon_root, dist)
+        base_reused = True
 
     if not (dist / "agent_beacon.so").exists():
         raise WorkspaceError(f"agent builder did not produce agent_beacon.so in {dist}")
+    (dist / "agent_resource_strategy.json").write_text(
+        json.dumps(
+            {
+                "strategy": (
+                    "shared_base_plus_variant_connector"
+                    if base_reused
+                    else "single_worker_full_base"
+                ),
+                "shared_base_objects_reused": base_reused,
+                "variant_recompiled_objects": connector_objects,
+                "mock_port": e2e_mock_port,
+                "payload_build": "real_agent_plugin_config_o_plus_link",
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
     return dist
+
+
+@contextmanager
+def agent_resource_cache_lock(cache_dir: Path):
+    """Serialize creation of one immutable shared Agent object cache."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        yield
+        return
+    import fcntl
+
+    lock_path = cache_dir / "build.lock"
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def recompile_variant_connectors(
+    beacon_root: Path,
+    connector_files: list[Path],
+    e2e_mock_port: int,
+) -> list[str]:
+    """Recompile only port-sensitive generated Connector x64 objects."""
+    if not e2e_mock_port:
+        return []
+    objects: list[str] = []
+    for connector in connector_files:
+        if connector.suffix != ".cpp" or not connector.stem.startswith("Connector"):
+            continue
+        suffix = connector.stem.removeprefix("Connector")
+        object_dir = beacon_root / f"objects_{suffix.lower()}"
+        object_name = f"{connector.stem}.x64.o"
+        dependency_name = f"{connector.stem}.x64.d"
+        if not object_dir.is_dir():
+            raise WorkspaceError(
+                f"shared Agent object cache lacks connector directory {object_dir.name}"
+            )
+        for name in (object_name, dependency_name):
+            target = object_dir / name
+            if target.exists():
+                target.unlink()
+        objects.append(f"{object_dir.name}/{object_name}")
+    if not objects:
+        raise WorkspaceError("no generated Connector x64 object was selected for Mock rebuild")
+
+    compiler = os.environ.get("CXX_X64", "x86_64-w64-mingw32-g++")
+    run_cmd(
+        [
+            "make",
+            "x64",
+            f"CXX_X64={compiler} -DLLMCC_E2E_MOCK_PORT={e2e_mock_port}",
+        ],
+        beacon_root,
+        timeout=900,
+    )
+    missing = [name for name in objects if not (beacon_root / name).exists()]
+    if missing:
+        raise WorkspaceError(
+            "variant Connector rebuild did not produce expected objects: "
+            + ", ".join(missing)
+        )
+    return objects
 
 
 def run_agent_build_harness(
@@ -1032,11 +1752,20 @@ def standalone_run(
     agent_plugin: Path | None = None,
     agent_module_dir: Path | None = None,
     task_codec_command: str = "",
+    multipart_bytes: int = 0,
+    multipart_multichunk_bytes: int = 0,
     e2e_mock_port: int = 0,
+    agent_resource_cache: Path | None = None,
 ) -> dict[str, Any]:
     run_dir = run_dir.resolve()
     if e2e_mock_port < 0 or e2e_mock_port > 65535:
         raise WorkspaceError("e2e_mock_port must be 0 or a TCP port in the range 1..65535")
+    if multipart_bytes != 0 and not 10240 <= multipart_bytes <= 1024 * 1024:
+        raise WorkspaceError("multipart_bytes must be zero or between 10240 and 1048576")
+    if multipart_multichunk_bytes != 0 and not 10240 <= multipart_multichunk_bytes <= 1024 * 1024:
+        raise WorkspaceError("multipart_multichunk_bytes must be zero or between 10240 and 1048576")
+    if multipart_multichunk_bytes != 0 and multipart_bytes == 0:
+        raise WorkspaceError("multipart_multichunk_bytes requires multipart_bytes")
     listener_source, connector_files = discover_generated(run_dir, None, None)
     metadata_name, protocol = read_listener_metadata(listener_source)
     connector_cpp = next((path for path in connector_files if path.suffix == ".cpp"), None)
@@ -1062,7 +1791,42 @@ def standalone_run(
     if not skip_connector:
         result["connector_stub_compile"] = compile_connector(run_dir, connector_cpp, work_dir)
 
-    listener_profile_path: Path | None = None
+    if generate_agent and (skip_listener or not start_listener):
+        raise WorkspaceError(
+            "--generate-agent requires --start-listener; agent.exe must be built from "
+            "the profile of that already-started listener instance"
+        )
+    if generate_agent and listener_config is None:
+        raise WorkspaceError(
+            "--generate-agent requires --listener-config so the running listener can produce its profile"
+        )
+
+    runtime_agent_plugin = agent_plugin
+    runtime_agent_module_dir = agent_module_dir
+    agent_config_copy: Path | None = None
+    if generate_agent:
+        from .workspace import default_agent_config
+
+        agent_config = load_json_file(agent_config_path, default_agent_config())
+        if str(agent_config.get("arch", "x64")).lower() != "x64":
+            raise WorkspaceError("standalone --generate-agent currently supports x64 only; set agent config arch to x64")
+        agent_config["arch"] = "x64"
+        agent_config_copy = work_dir / "agent_config.json"
+        agent_config_copy.write_text(json.dumps(agent_config, indent=2, ensure_ascii=False), encoding="utf-8")
+        agent_dist = build_agent_resources(
+            work_dir,
+            connector_files,
+            listener_source,
+            e2e_mock_port=e2e_mock_port,
+            cache_dir=agent_resource_cache,
+        )
+        result["agent_builder_dist"] = str(agent_dist)
+        strategy_path = agent_dist / "agent_resource_strategy.json"
+        if strategy_path.exists():
+            result["agent_resource_strategy"] = load_json_file(strategy_path)
+        runtime_agent_plugin = agent_dist / "agent_beacon.so"
+        runtime_agent_module_dir = agent_dist
+
     if not skip_listener:
         plugin_path = build_listener(
             listener_source,
@@ -1084,9 +1848,15 @@ def standalone_run(
             start_listener=start_listener,
             hold_seconds=hold_seconds,
             hosted_b64=hosted_b64,
-            agent_plugin=agent_plugin,
-            agent_module_dir=agent_module_dir,
+            agent_plugin=runtime_agent_plugin,
+            agent_module_dir=runtime_agent_module_dir,
             task_codec_command=task_codec_command,
+            multipart_bytes=multipart_bytes,
+            multipart_multichunk_bytes=multipart_multichunk_bytes,
+            build_agent=generate_agent,
+            agent_config=agent_config_copy,
+            listener_watermark=listener_watermark,
+            agent_watermark=agent_watermark,
         )
         result["listener_harness"] = harness_result
         harness_returncode = harness_result.get("_harness_returncode", 0)
@@ -1096,35 +1866,12 @@ def standalone_run(
             and harness_returncode != 0
         ):
             result["_command_returncode"] = harness_returncode
-        profile_out = harness_result.get("profile_out")
-        if isinstance(profile_out, str) and profile_out:
-            listener_profile_path = Path(profile_out)
-
-    if generate_agent:
-        if listener_profile_path is None or not listener_profile_path.exists():
-            raise WorkspaceError("--generate-agent requires --listener-config so listener GetProfile can produce a profile")
-        from .workspace import default_agent_config
-
-        agent_config = load_json_file(agent_config_path, default_agent_config())
-        if str(agent_config.get("arch", "x64")).lower() != "x64":
-            raise WorkspaceError("standalone --generate-agent currently supports x64 only; set agent config arch to x64")
-        agent_config["arch"] = "x64"
-        agent_config_copy = work_dir / "agent_config.json"
-        agent_config_copy.write_text(json.dumps(agent_config, indent=2, ensure_ascii=False), encoding="utf-8")
-        agent_dist = build_agent_resources(
-            work_dir,
-            connector_files,
-            listener_source,
-            e2e_mock_port=e2e_mock_port,
-        )
-        result["agent_builder_dist"] = str(agent_dist)
-        result["agent_build"] = run_agent_build_harness(
-            work_dir=work_dir,
-            agent_dist=agent_dist,
-            listener_profile=listener_profile_path,
-            agent_config=agent_config_copy,
-            listener_watermark=listener_watermark,
-            agent_watermark=agent_watermark,
-        )
+        if generate_agent:
+            agent_build = harness_result.get("agent_build")
+            if not isinstance(agent_build, dict):
+                raise WorkspaceError(
+                    "running listener did not publish an agent build result from its own profile"
+                )
+            result["agent_build"] = agent_build
 
     return result

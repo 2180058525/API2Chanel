@@ -46,7 +46,7 @@
 
 - `scope`：可作为 Listener 的稳定、有界根资源；
 - `container`：能够物理分隔 Agent 或 Direction 的资源；
-- `carrier`：具有可承载通信内容的真实字段；完整 create/list/get 闭包不是记录该属性的前提，而是 Matcher 的接受条件。
+- `carrier`：具有可承载通信内容的真实字段或正文/media/blob surface；完整 create/list/get 闭包不是记录该属性的前提，而是 Matcher 的接受条件。
 
 完整 OpenAPI schema、认证、来源、权限、分页、容量、ACK、清理和审计保存在 `api_info.json`。
 
@@ -81,10 +81,10 @@ Carrier 属性直接标记在资源节点中，并如实记录已证实的能力
 - `stable_id=true`；
 - create/list/get 三组 operation 非空且均属于 `operations`；
 - create operation 能写入所选 `carrier_fields`；
-- list/get operation 能读取所选 `carrier_fields`；
+- get/download operation 能读取所选 payload；list operation 只需返回 stable ID 和候选 routing metadata；
 - 字段组合承载 `payload` 和当前拓扑要求编码的逻辑字段。
 
-`carrier_fields.path` 是真实平台字段；`logical_fields` 表示该字段内部承载的协议内容。若 request 与 response 使用不同物理路径，分别记录多个字段。write-only 字段使用 `read_operations: []`，read-only 字段使用 `write_operations: []`，不得合并成虚构路径。
+`carrier_fields.path` 是真实平台字段或明确的 raw body 绑定（如 `$request.media_body`、`$response.media_body`）；`logical_fields` 表示该 surface 承载的协议内容。若 request 与 response 使用不同物理路径，分别记录多个字段。write-only 字段使用 `read_operations: []`，read-only 字段使用 `write_operations: []`，不得合并成虚构路径。小 metadata 与大正文同时可用时必须全部记录；Matcher 保留所有 payload-surface-distinct 组合，即使正文组合是 metadata 组合的字段超集，容量选择由下游按 `carrier-capacity-selection.md` 完成。
 
 ## 4. 唯一关系：`contains`
 

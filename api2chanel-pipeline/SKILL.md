@@ -46,7 +46,7 @@ Pipeline 禁止：
 |---|---|---|---|---|
 | 1 | `model_gen_agent` | `api2chanel-model-gen` | 发现 API、生成并验证通信模型 | 四个模型契约文件 |
 | 2 | `code_gen_agent` | `api2chanel-code-gen` | 只根据发布契约生成代码 | Listener 目录与 Connector 文件 |
-| 3 | `mocking_agent` | `api2chanel-mocking` | 隔离编译、mock e2e、只修复生成代码 | `compile_report.json` 与通过测试的生成代码 |
+| 3 | `mocking_agent` | `api2chanel-mocking` | 仅用两份运行时契约构造 Oracle，证据化重冻结，隔离编译/mock e2e、修复生成代码并清理测试临时产物 | `compile_report.json` 与通过测试的生成代码 |
 
 每个阶段使用全新隔离 context。不得用同一 context 中的角色标签模拟不同 agent。各 agent 的调用指导分别见：
 
@@ -72,6 +72,8 @@ Phase 2: CODE GEN
 
 Phase 3: MOCKING
   -> [mocking_agent / api2chanel-mocking]
+  -> Oracle Author -> Audit/Freeze -> Compile/E2E
+  -> conditional Oracle Evidence Repair/Re-freeze -> Generated Repair/Regression/Cleanup
   -> compile_report.json + repaired generated code
   -> Gate T
 
@@ -103,8 +105,11 @@ Model Gen 在同一上下文中串行加载 API Acquisition、Resource Graph、T
 - `communication_model.md` 已包含凭证取得后的程序化认证过程，Code Gen 不依赖 `auth_setup.md`；
 - `api_match.json.topology_match.topology` 非空且 `blockers=[]`；
 - `api_info.json.feasibility.feasible=true`；
+- `api_info.carrier_contract.capacity_selection` 证明已跨全部结构可行 topology 比较候选，`minimum_safe_raw_bytes=10240`、selected safe 不低于 10240 且为通过硬门禁候选中的最大值；secondary-only evidence 只能对应 `test_required_feasible` 和有界 probe obligation；
+- `api_info.temporal_contract` 显式声明全部平台时间字段的表示法、单位、时区、转换、顺序关系和 Oracle cases，或以非空理由声明 `not_applicable`；Model Gen 已运行 `validate_temporal_contract.py` 且退出码为 `0`；
 - `feasibility_tier` 是 `proven_feasible` 或 `test_required_feasible`；
 - Model Gen 的最终 validator 退出码为 `0`。
+- Model Gen 已实际运行 topology validator 和 `validate_release_identity.py`；`api_info`、`api_match` 与模型首节中的 platform，以及 `api_info` 与模型中的 protocol/listener_name 均逐字一致。
 
 `infeasible` 是有效的第一阶段结论，但不得进入代码生成。向用户返回四个分析产物和 blocker。
 
@@ -130,7 +135,9 @@ Model Gen 在同一上下文中串行加载 API Acquisition、Resource Graph、T
 
 ### Phase 3：Mocking
 
-传递 `run_dir`、第一阶段四个产物、生成代码路径和 Mocking Skill 所需的固定测试工作流。Mocking 在一个阶段 context 中串行加载 Oracle Author、Oracle Audit & Freeze、Compile & E2E、Repair & Regression 四份流程指导；通过 source-blind 读取边界和 freeze 文件保证 Oracle 独立，不启动内部子 agent。freeze 后保持契约、adapter、manifest 和部署树只读。
+只传递 `run_dir`、`communication_model.md`、`api_info.json`、生成代码路径和 Mocking Skill 的固定测试工作流。禁止传递或允许读取 `api_match.json`、`auth_setup.md`。Mocking 在一个阶段 context 中串行加载 Oracle Author、Oracle Audit & Freeze、Compile & E2E、条件式 Oracle Evidence Repair & Re-freeze、Generated Repair & Regression 五份流程指导；不启动内部子 agent。
+
+初始 freeze 后保持两个契约、adapter、manifest 和部署树只读。若 E2E 以不依赖 generated 正确性的独立类型/数据形状、契约 fixture、Mock state 或请求/响应 trace 唯一证明 adapter 缺陷，Oracle Repair 可自动解冻、最小修复、完整重审计并 evidence-backed replace freeze；必须把证据与前后 hash 写入 freeze 和最终 `compile_report.json`。证据不唯一或会削弱断言时停止，不得自动修改。
 
 ### Gate T：最终门禁
 
@@ -139,8 +146,12 @@ Model Gen 在同一上下文中串行加载 API Acquisition、Resource Graph、T
 - adapter freeze；
 - Listener 与 Connector 编译；
 - connector semantic contract；
+- platform temporal contract：Mock 精确执行单位/格式、转换、合法边界和反向范围零副作用拒绝；该结果与 framework Sleep-unit gate 分开；
+- selected Carrier binding、`CHUNK_RAW_SIZE >= 10240` 与至少 10240-byte capacity preflight；
 - 全部适用 mock variants；
 - 最终完整 e2e 回归。
+- 所有 Oracle repair 都有独立证据、前后 hash、断言强度和完整重验证记录；
+- `test_artifact_cleanup=pass`，测试 staging、payload、Mock state、日志副本、缓存和临时证据已删除。
 
 若失败，只返回失败阶段、报告路径和最小 blocker 摘要；不要在 Pipeline context 中自行修复。
 

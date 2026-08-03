@@ -7,11 +7,16 @@ from pathlib import Path
 from typing import Any
 
 from .adapters import AdapterContext, REQUIRED_TEST_POINTS, load_adapter
-from .workspace import WorkspaceError, test_layer_root_from_here
+from .workspace import (
+    LISTENER_NAME_PATTERN,
+    WorkspaceError,
+    test_layer_root_from_here,
+    validate_protocol,
+)
 
 
 FREEZE_FILE = "adapter_freeze.json"
-FREEZE_SCHEMA_VERSION = 5
+FREEZE_SCHEMA_VERSION = 7
 REQUIRED_STRICT_AUDITS = {
     "authentication_closure",
     "api_contract_closure",
@@ -27,7 +32,193 @@ CONDITIONAL_TEST_AUDITS = {
     "visibility_consistency",
     "pagination_contract",
     "restart_cleanup",
+    "capacity_continuity",
 }
+
+
+def _validate_capacity_selection(
+    api_info: dict[str, Any],
+    platform_contract: dict[str, Any],
+) -> tuple[list[str], bool]:
+    errors: list[str] = []
+    carrier_contract = api_info.get("carrier_contract")
+    selection = (
+        carrier_contract.get("capacity_selection")
+        if isinstance(carrier_contract, dict)
+        else None
+    )
+    if not isinstance(selection, dict):
+        return ["api_info.json carrier_contract.capacity_selection must be an object"], False
+    minimum = selection.get("minimum_safe_raw_bytes")
+    selected_safe = selection.get("selected_safe_raw_payload_bytes")
+    selected_binding = selection.get("selected_payload_binding")
+    candidates = selection.get("candidates")
+    if minimum != 10240:
+        errors.append("capacity_selection.minimum_safe_raw_bytes must equal 10240")
+    if not isinstance(selected_safe, int) or selected_safe < 10240:
+        errors.append("capacity_selection.selected_safe_raw_payload_bytes must be >= 10240")
+    if not isinstance(selected_binding, dict) or not selected_binding:
+        errors.append("capacity_selection.selected_payload_binding must be a non-empty object")
+    if not isinstance(candidates, list) or not candidates:
+        errors.append("capacity_selection.candidates must be a non-empty array")
+        candidates = []
+
+    eligible: list[dict[str, Any]] = []
+    selected_candidates: list[dict[str, Any]] = []
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            errors.append("capacity_selection candidates must be objects")
+            continue
+        safe = candidate.get("safe_raw_payload_bytes")
+        binding = candidate.get("payload_binding")
+        if candidate.get("hard_gates_passed") is True and isinstance(safe, int):
+            eligible.append(candidate)
+        if binding == selected_binding:
+            selected_candidates.append(candidate)
+    if len(selected_candidates) != 1:
+        errors.append("selected_payload_binding must match exactly one capacity candidate")
+    elif (
+        selected_candidates[0].get("hard_gates_passed") is not True
+        or selected_candidates[0].get("safe_raw_payload_bytes") != selected_safe
+    ):
+        errors.append("selected capacity candidate must pass hard gates and match selected_safe")
+
+    eligible_safe = [
+        candidate["safe_raw_payload_bytes"]
+        for candidate in eligible
+        if candidate["safe_raw_payload_bytes"] >= 10240
+    ]
+    if eligible_safe and selected_safe != max(eligible_safe):
+        errors.append("selected capacity must be the maximum hard-gate-passing safe capacity")
+
+    expected_adapter_binding = {
+        "selected_payload_binding": selected_binding,
+        "minimum_safe_raw_bytes": minimum,
+        "selected_safe_raw_payload_bytes": selected_safe,
+    }
+    if platform_contract.get("carrier_binding") != expected_adapter_binding:
+        errors.append(
+            "PLATFORM_CONTRACT.carrier_binding must exactly match api_info capacity selection"
+        )
+
+    secondary_valid = False
+    if selection.get("evidence_status") == "secondary_test_required" and len(selected_candidates) == 1:
+        selected = selected_candidates[0]
+        evidence = selected.get("evidence")
+        lower_bound = selected.get("lower_bound_bytes")
+        secondary_valid = (
+            isinstance(lower_bound, int)
+            and lower_bound >= 10240
+            and isinstance(evidence, list)
+            and any(
+                isinstance(item, dict)
+                and item.get("evidence_type") == "secondary_lower_bound"
+                and isinstance(item.get("url"), str)
+                and bool(item["url"])
+                for item in evidence
+            )
+        )
+        if not secondary_valid:
+            errors.append(
+                "secondary_test_required capacity needs a >=10240 lower bound and URL evidence"
+            )
+    return errors, secondary_valid
+
+
+def _validate_temporal_contract(
+    api_info: dict[str, Any],
+    platform_contract: dict[str, Any],
+    test_variants: dict[str, Any],
+) -> list[str]:
+    errors: list[str] = []
+    contract = api_info.get("temporal_contract")
+    if not isinstance(contract, dict):
+        return ["api_info.json temporal_contract must be an object"]
+    if platform_contract.get("temporal_contract") != contract:
+        errors.append(
+            "PLATFORM_CONTRACT.temporal_contract must exactly match api_info temporal_contract"
+        )
+    status = contract.get("status")
+    fields = contract.get("fields")
+    conversions = contract.get("conversions")
+    relations = contract.get("relations")
+    cases = contract.get("oracle_cases")
+    arrays = (fields, conversions, relations, cases)
+    if not all(isinstance(value, list) for value in arrays):
+        errors.append("temporal_contract fields/conversions/relations/oracle_cases must be arrays")
+        return errors
+    if status == "not_applicable":
+        if not isinstance(contract.get("reason"), str) or not contract["reason"].strip():
+            errors.append("not_applicable temporal_contract requires a reason")
+        if any(arrays):
+            errors.append("not_applicable temporal_contract arrays must be empty")
+        return errors
+    if status != "required" or not fields or not cases:
+        errors.append("required temporal_contract needs non-empty fields and oracle_cases")
+        return errors
+
+    selected = api_info.get("selected_apis")
+    selected_keys = set(selected) if isinstance(selected, dict) else set()
+    field_ids: set[str] = set()
+    epoch_units = {"seconds", "milliseconds", "microseconds", "nanoseconds"}
+    for field in fields:
+        if not isinstance(field, dict):
+            errors.append("temporal_contract fields must be objects")
+            continue
+        field_id = field.get("id")
+        if not isinstance(field_id, str) or not field_id or field_id in field_ids:
+            errors.append("temporal_contract field ids must be unique non-empty strings")
+        else:
+            field_ids.add(field_id)
+        if field.get("operation_key") not in selected_keys:
+            errors.append("temporal_contract field operation_key must reference selected_apis")
+        if field.get("representation") == "unix_epoch" and field.get("unit") not in epoch_units:
+            errors.append("Unix temporal fields must declare an exact epoch unit")
+        for key in ("path", "location", "representation", "unit", "timezone", "source"):
+            if not isinstance(field.get(key), str) or not field[key]:
+                errors.append(f"temporal_contract field {key} must be non-empty")
+
+    for collection, keys in (
+        (conversions, ("operation_key", "source_field", "target_field", "formula", "rounding", "overflow")),
+        (relations, ("operation_key", "left_field", "operator", "right_field", "normalization", "on_violation")),
+    ):
+        for entry in collection:
+            if not isinstance(entry, dict) or any(
+                not isinstance(entry.get(key), str) or not entry[key] for key in keys
+            ):
+                errors.append("temporal conversions/relations must contain complete string fields")
+                continue
+            if entry["operation_key"] not in selected_keys:
+                errors.append("temporal conversion/relation operation_key must reference selected_apis")
+            for key in ("source_field", "target_field", "left_field", "right_field"):
+                if key in entry and entry[key] not in field_ids:
+                    errors.append(f"temporal {key} must reference a declared field id")
+
+    case_kinds: set[str] = set()
+    for case in cases:
+        if not isinstance(case, dict):
+            errors.append("temporal oracle_cases must be objects")
+            continue
+        kind = case.get("kind")
+        if isinstance(kind, str):
+            case_kinds.add(kind)
+        operation = case.get("operation_key")
+        variant = case.get("variant")
+        check = case.get("check")
+        if operation not in selected_keys:
+            errors.append("temporal oracle case operation_key must reference selected_apis")
+        spec = test_variants.get(variant) if isinstance(variant, str) else None
+        checks = spec.get("checks") if isinstance(spec, dict) else None
+        if not isinstance(checks, list) or check not in checks:
+            errors.append("temporal oracle case must map to a declared variant/check")
+        for key in ("name", "kind", "variant", "check", "input", "expected"):
+            if not isinstance(case.get(key), str) or not case[key]:
+                errors.append(f"temporal oracle case {key} must be non-empty")
+    if conversions and "unit_conversion" not in case_kinds:
+        errors.append("temporal conversions require a unit_conversion oracle case")
+    if relations and not {"valid_boundary", "reversed_range"}.issubset(case_kinds):
+        errors.append("temporal relations require valid_boundary and reversed_range oracle cases")
+    return errors
 
 
 def _sha256(path: Path) -> str:
@@ -67,6 +258,11 @@ def _load_api_info(run_dir: Path) -> tuple[Path, dict[str, Any]]:
         raise WorkspaceError(f"{path} must use API2Chanel api_info schema 1.4")
     if not isinstance(data.get("protocol"), str) or not data["protocol"]:
         raise WorkspaceError(f"{path} must define a non-empty top-level protocol")
+    validate_protocol(data["protocol"])
+    if not isinstance(data.get("listener_name"), str) or not LISTENER_NAME_PATTERN.fullmatch(
+        data["listener_name"]
+    ):
+        raise WorkspaceError(f"{path} listener_name must match ^Beacon[A-Za-z0-9]+$")
     feasibility = data.get("feasibility")
     if (
         not isinstance(feasibility, dict)
@@ -76,36 +272,6 @@ def _load_api_info(run_dir: Path) -> tuple[Path, dict[str, Any]]:
         raise WorkspaceError(f"{path} must contain a published feasible model")
     if not isinstance(data.get("mock_contract"), dict):
         raise WorkspaceError(f"{path} must define mock_contract before adapter audit/freeze")
-    return path, data
-
-
-def _load_api_match(run_dir: Path) -> tuple[Path, dict[str, Any]]:
-    path = run_dir / "api_match.json"
-    if not path.exists():
-        raise WorkspaceError(f"adapter audit input is missing: {path}")
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise WorkspaceError(f"cannot read match contract {path}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise WorkspaceError(f"{path} must contain a JSON object")
-    if data.get("schema_version") != "2.1":
-        raise WorkspaceError(f"{path} must use API2Chanel api_match schema 2.1")
-    if not isinstance(data.get("resource_inventory"), list) or not isinstance(
-        data.get("relations"), list
-    ):
-        raise WorkspaceError(f"{path} must contain the complete resource graph")
-    topology_match = data.get("topology_match")
-    if (
-        not isinstance(topology_match, dict)
-        or not isinstance(topology_match.get("topology"), str)
-        or not topology_match["topology"]
-        or not isinstance(topology_match.get("candidate_mappings"), list)
-        or not topology_match["candidate_mappings"]
-        or topology_match.get("blockers") != []
-        or topology_match.get("generated_by") != "deterministic_topology_matcher"
-    ):
-        raise WorkspaceError(f"{path} must contain a successful deterministic topology match")
     return path, data
 
 
@@ -137,7 +303,7 @@ def _resolve_adapter_source(
     if source is None:
         raise WorkspaceError(
             "no adapter is available for independent audit. Create runs/<job>/test_adapter.py "
-            "from api_match.json, api_info.json, and communication_model.md before code testing."
+            "from api_info.json and communication_model.md before code testing."
         )
 
     generated_root = (run_dir / "generated").resolve()
@@ -166,7 +332,6 @@ def audit_adapter(
     mock_base_url: str = "http://127.0.0.1:18080",
 ) -> dict[str, Any]:
     run_dir = run_dir.resolve()
-    match_path, api_match = _load_api_match(run_dir)
     api_path, api_info = _load_api_info(run_dir)
     model_path = run_dir / "communication_model.md"
     if not model_path.exists():
@@ -207,6 +372,11 @@ def audit_adapter(
     covered_operation_keys = set(platform_contract["operation_keys"])
     required_obligations: set[str] = set()
     errors: list[str] = []
+    capacity_errors, secondary_capacity_valid = _validate_capacity_selection(
+        api_info, platform_contract
+    )
+    errors.extend(capacity_errors)
+    errors.extend(_validate_temporal_contract(api_info, platform_contract, test_variants))
     feasibility = api_info.get("feasibility", {})
     audits = feasibility.get("strict_audits", {}) if isinstance(feasibility, dict) else {}
     tier = feasibility.get("tier") if isinstance(feasibility, dict) else None
@@ -221,6 +391,8 @@ def audit_adapter(
             and tier == "test_required_feasible"
             and audit.get("status") == "test_required"
         ):
+            if name == "capacity_continuity" and not secondary_capacity_valid:
+                return False
             return (
                 isinstance(audit.get("unknowns"), list)
                 and bool(audit["unknowns"])
@@ -249,6 +421,7 @@ def audit_adapter(
     obligation_map = platform_contract["test_obligation_map"]
 
     errors.extend(adapter.audit_contract())
+    errors.extend(adapter.audit_runtime_evaluator(ctx))
     missing_operator = sorted(operator_fields - config_fields)
     leaked_derived = sorted(derived_fields & config_fields)
     unauthorized_config = sorted(
@@ -298,14 +471,22 @@ def audit_adapter(
             )
     if list(test_variants) != list(REQUIRED_TEST_POINTS):
         errors.append("adapter test-point ordering is invalid")
+    for variant, spec in test_variants.items():
+        declared_faults = set(spec["faults"])
+        planned_faults = {
+            entry["fault"] for entry in platform_contract["fault_plan"][variant]
+        }
+        if declared_faults != planned_faults:
+            errors.append(
+                f"fault_plan[{variant!r}] must exactly cover TEST_VARIANTS faults; "
+                f"missing={sorted(declared_faults - planned_faults)!r}, "
+                f"extra={sorted(planned_faults - declared_faults)!r}"
+            )
     if errors:
         raise WorkspaceError("adapter audit failed: " + "; ".join(errors))
 
     return {
         "protocol": protocol,
-        "selected_topology": api_match["topology_match"]["topology"],
-        "api_match_path": match_path,
-        "api_match_sha256": _sha256(match_path),
         "adapter_source": source,
         "adapter_source_label": _source_label(run_dir, source),
         "adapter_sha256": _sha256(source),
@@ -313,10 +494,6 @@ def audit_adapter(
         "api_info_sha256": _sha256(api_path),
         "communication_model_path": model_path,
         "communication_model_sha256": _sha256(model_path),
-        "auth_setup_path": run_dir / "auth_setup.md",
-        "auth_setup_sha256": _sha256(run_dir / "auth_setup.md")
-        if (run_dir / "auth_setup.md").exists()
-        else "",
         "operator_fields": sorted(operator_fields),
         "runtime_derived_fields": sorted(derived_fields),
         "allowed_runtime_config_fields": sorted(allowed_runtime_fields),
@@ -326,6 +503,49 @@ def audit_adapter(
         "platform_contract": platform_contract,
         "endpoint_injection_mode": "compile_time_loopback_http",
         "adapter_contract_audit": "pass",
+        "runtime_evaluator_audit": "pass",
+    }
+
+
+def _validated_repair_evidence(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise WorkspaceError("oracle repair evidence must be a JSON object")
+    required_text = (
+        "repair_id",
+        "trigger",
+        "adapter_defect",
+        "contract_evidence",
+        "executable_evidence",
+        "why_not_generated_code",
+        "before",
+        "after",
+        "revalidation_plan",
+    )
+    missing = [
+        name for name in required_text
+        if not isinstance(value.get(name), str) or not value[name].strip()
+    ]
+    if missing:
+        raise WorkspaceError(
+            "oracle repair evidence has missing/empty text fields: " + ", ".join(missing)
+        )
+    if value.get("assertion_strength") not in {"preserved", "strengthened"}:
+        raise WorkspaceError(
+            "oracle repair evidence assertion_strength must be preserved or strengthened"
+        )
+    if value.get("generated_behavior_used_as_expected_answer") is not False:
+        raise WorkspaceError(
+            "oracle repair evidence must state generated_behavior_used_as_expected_answer=false"
+        )
+    checks = value.get("affected_checks")
+    if not isinstance(checks, list) or not checks or not all(
+        isinstance(item, str) and item.strip() for item in checks
+    ):
+        raise WorkspaceError("oracle repair evidence affected_checks must be a non-empty string array")
+    return {
+        **value,
+        "repair_id": value["repair_id"].strip(),
+        "affected_checks": [item.strip() for item in checks],
     }
 
 
@@ -334,6 +554,7 @@ def freeze_adapter(
     audit_note: str,
     adapter_ref: str | Path | None = None,
     replace_existing: bool = False,
+    repair_evidence: dict[str, Any] | None = None,
     mock_base_url: str = "http://127.0.0.1:18080",
 ) -> dict[str, Any]:
     run_dir = run_dir.resolve()
@@ -344,8 +565,44 @@ def freeze_adapter(
             "contract evidence used; e2e success is not valid evidence"
         )
 
-    audit = audit_adapter(run_dir, adapter_ref, mock_base_url)
     manifest_path = run_dir / FREEZE_FILE
+    existing: dict[str, Any] | None = None
+    existing_manifest_sha256 = ""
+    if manifest_path.exists():
+        try:
+            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise WorkspaceError(
+                f"{manifest_path} is unreadable; return to adapter audit before replacing it"
+            ) from exc
+        if not isinstance(loaded, dict):
+            raise WorkspaceError(f"{manifest_path} must contain a JSON object")
+        existing = loaded
+        existing_manifest_sha256 = _sha256(manifest_path)
+
+    audit = audit_adapter(run_dir, adapter_ref, mock_base_url)
+    repair_history = list(existing.get("oracle_repair_history", [])) if existing else []
+    if replace_existing:
+        if existing is None:
+            raise WorkspaceError("--replace-existing requires an existing adapter freeze")
+        evidence = _validated_repair_evidence(repair_evidence)
+        repair_history.append({
+            **evidence,
+            "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
+            "previous_freeze_sha256": existing_manifest_sha256,
+            "previous_adapter_sha256": existing.get("adapter", {}).get("sha256", ""),
+            "new_adapter_sha256": audit["adapter_sha256"],
+            "contract_inputs_unchanged": (
+                isinstance(existing.get("contract_inputs"), dict)
+                and existing["contract_inputs"].get("api_info.json")
+                == audit["api_info_sha256"]
+                and existing["contract_inputs"].get("communication_model.md")
+                == audit["communication_model_sha256"]
+            ),
+        })
+    elif repair_evidence is not None:
+        raise WorkspaceError("oracle repair evidence is only valid with --replace-existing")
+
     manifest = {
         "schema_version": FREEZE_SCHEMA_VERSION,
         "status": "frozen",
@@ -356,11 +613,10 @@ def freeze_adapter(
             "sha256": audit["adapter_sha256"],
         },
         "contract_inputs": {
-            "api_match.json": audit["api_match_sha256"],
             "api_info.json": audit["api_info_sha256"],
             "communication_model.md": audit["communication_model_sha256"],
-            "auth_setup.md": audit["auth_setup_sha256"],
         },
+        "oracle_repair_history": repair_history,
         "audit": {
             "note": note,
             "generated_code_used_as_oracle": False,
@@ -373,17 +629,11 @@ def freeze_adapter(
             "platform_contract": audit["platform_contract"],
             "endpoint_injection_mode": audit["endpoint_injection_mode"],
             "adapter_contract_audit": audit["adapter_contract_audit"],
+            "runtime_evaluator_audit": audit["runtime_evaluator_audit"],
         },
     }
 
-    if manifest_path.exists() and not replace_existing:
-        try:
-            existing = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise WorkspaceError(
-                f"{manifest_path} is unreadable; return to adapter audit and use "
-                "--replace-existing after independent review"
-            ) from exc
+    if existing is not None and not replace_existing:
         comparable_existing = dict(existing)
         comparable_existing.pop("created_at_utc", None)
         comparable_new = dict(manifest)
@@ -433,6 +683,25 @@ def verify_adapter_freeze(
     audit_claim = manifest.get("audit")
     if not isinstance(audit_claim, dict) or audit_claim.get("generated_code_used_as_oracle") is not False:
         raise WorkspaceError("adapter freeze lacks the required independent-oracle audit claim")
+    repair_history = manifest.get("oracle_repair_history")
+    if not isinstance(repair_history, list):
+        raise WorkspaceError("adapter freeze oracle_repair_history must be an array")
+    for index, record in enumerate(repair_history):
+        _validated_repair_evidence(record)
+        if record.get("contract_inputs_unchanged") is not True:
+            raise WorkspaceError(
+                f"oracle repair history item {index} did not preserve the two contract inputs"
+            )
+        for hash_name in (
+            "previous_freeze_sha256",
+            "previous_adapter_sha256",
+            "new_adapter_sha256",
+        ):
+            value = record.get(hash_name)
+            if not isinstance(value, str) or len(value) != 64:
+                raise WorkspaceError(
+                    f"oracle repair history item {index} has invalid {hash_name}"
+                )
 
     current = audit_adapter(run_dir, adapter_ref, mock_base_url)
     expected_adapter = manifest.get("adapter", {})
@@ -450,14 +719,10 @@ def verify_adapter_freeze(
     if not isinstance(expected_contracts, dict):
         mismatches.append("contract manifest")
     else:
-        if expected_contracts.get("api_match.json") != current["api_match_sha256"]:
-            mismatches.append("api_match.json")
         if expected_contracts.get("api_info.json") != current["api_info_sha256"]:
             mismatches.append("api_info.json")
         if expected_contracts.get("communication_model.md") != current["communication_model_sha256"]:
             mismatches.append("communication_model.md")
-        if expected_contracts.get("auth_setup.md", "") != current["auth_setup_sha256"]:
-            mismatches.append("auth_setup.md")
     if mismatches:
         raise WorkspaceError(
             "adapter freeze verification failed; code testing is blocked because these frozen "
@@ -476,4 +741,17 @@ def verify_adapter_freeze(
         "adapter_sha256": current["adapter_sha256"],
         "protocol": current["protocol"],
         "variants": current["variants"],
+        "temporal_contract": {
+            "status": current["platform_contract"]["temporal_contract"].get("status"),
+            "field_count": len(current["platform_contract"]["temporal_contract"].get("fields", [])),
+            "conversion_count": len(current["platform_contract"]["temporal_contract"].get("conversions", [])),
+            "relation_count": len(current["platform_contract"]["temporal_contract"].get("relations", [])),
+            "oracle_cases": [
+                item.get("name")
+                for item in current["platform_contract"]["temporal_contract"].get("oracle_cases", [])
+                if isinstance(item, dict)
+            ],
+            "adapter_contract_audit": current["adapter_contract_audit"],
+        },
+        "oracle_repair_history": manifest.get("oracle_repair_history", []),
     }

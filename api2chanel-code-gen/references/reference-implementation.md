@@ -17,7 +17,7 @@ Agent 隔离、状态容器和轮询边界，但目标平台的角色物化必�
 | `selected_topology` | 已登记示例 | 可参考的拓扑结构 |
 | --- | --- | --- |
 | `listener_agent_direction_carrier` | `gdrive/`、`notion/` | Listener root → Agent container → uplink/downlink container → Carrier |
-| `listener_agent_carrier` | `feishu_chat/` | Listener root → per-Agent container → Carrier；direction 由目标 `encoded_fields` 编码 |
+| `listener_agent_carrier` | `feishu_group_chat/` | Listener root → per-Agent container → Carrier；direction 由目标 `encoded_fields` 编码 |
 | `listener_direction_carrier` | 无 | 不读取其他拓扑的状态机示例，直接按 generic topology contract 生成 |
 | `listener_carrier` | `feishu_calendar/` | Listener root → Carrier；`agent_id` 与 `direction` 由目标 `encoded_fields` 编码 |
 
@@ -50,6 +50,8 @@ helper 都不是可复用 pattern。即使同 topology 示例包含这些实现�
 `agent-common-interfaces.md`、`15_agent_connector_implementation_blueprint.md` 和
 `16_chunking_and_reassembly.md` 的当前规则覆盖；只保留其 topology、状态流和 Adaptix
 interface 形状参考价值。
+
+旧案例也可能让两端都 create 同一方向 container。该行为不是可复用 pattern。对 `listener_agent_direction_carrier`，无条件以当前单写者契约覆盖示例：Agent 创建 agent/uplink，Listener 验证 clienthello 后创建 downlink；禁止复制 Connector 创建 downlink 或 Listener 创建 uplink 的路径。
 
 ## 选择流程
 
@@ -84,8 +86,10 @@ interface 形状参考价值。
   upload、逐片解码落盘和 delete-as-ACK。
 - `notion/`：同一 topology 在 Page/Block 递归容器上的物化，证明 topology 参考不要求
  相同物理资源类型。
-- `feishu_chat/`：per-Agent container、reply/thread carrier、真实 `agent_id` 逻辑键和
-  checkpoint/tombstone。
+- `feishu_group_chat/`：由当前完整回归通过的飞书群聊信道物化；提供 per-Agent chat
+  单写者 bootstrap、message Envelope 方向编码、两段 text wrapper、真实 `agent_id`
+  逻辑键、checkpoint/tombstone、毫秒响应高水位到秒级查询窗口的显式转换、
+  105207-byte raw chunk 容量边界、有界临时文件重组和统一 Mock endpoint 注入。
 - `feishu_calendar/`：扁平 `listener_carrier` 中逻辑字段编码、event log continuation、
   rotation 和 cleanup。
 
@@ -94,4 +98,6 @@ interface 形状参考价值。
 新增 `assets/reference_implementations/<name>/` 时，必须在拓扑表中登记其由新版
 deterministic matcher 对应的 `selected_topology`，并说明可复用的 topology pattern 与
 文件级 framework pattern。不要登记唯一 `reference_model`，因为新版所有实例共享同一
-generic model。未登记目录不得由 Skill 扫描后自行选用。
+generic model。未登记目录不得由 Skill 扫描后自行选用。参考快照只能来自已经通过
+`platform_temporal_contract`、Listener/Connector 编译和全部适用 Mock E2E variants 的
+run；复制后必须逐文件验证内容一致，并删除被替代示例的全部源码和索引入口。

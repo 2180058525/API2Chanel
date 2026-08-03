@@ -29,7 +29,10 @@
 - 为文档中标记为可重试的状态码实现重试/退避。
 - 为 create 后的 discovery visibility 实现独立 helper：direct get/read 验证成功后，按 `visibility_after_create` 契约执行有抖动的有界退避和完整分页 list/search。区分“对象不存在”“对象存在但索引未可见”“权限不足”“marker/ownership 冲突”；不得把索引暂未可见当成 create 失败，也不得在 visibility retry 中再次 POST create。
 - 向传输代码返回有用的对象 ID 和时间戳。
+- 时间值连同契约规定的原生表示/单位返回；checkpoint 保留原生单位，调用其他 API 时只通过 `temporal_contract.conversions` 显式转换。发送前验证全部 `relations`，反向/非法范围本地失败且不发 HTTP。
 - File/Object模型必须实现root resolve/verify、parent-scoped child-folder list/find/create、direction-folder message list/create/read/delete、Agent-folder递归cleanup或后代完整分页删除；不得只实现shared-root file list。
+- 必须使用 `capacity_selection.selected_payload_binding` 指定的真实承载 surface。list/search 可以只取得 stable ID 与 routing metadata，随后按 bounded direct-get/download 读取正文；不得因为列表 JSON 已包含一个小 property 就改用该字段承载 payload。
+- 选中 raw/media body 时，metadata JSON parser 与正文 stream 分离，按长度循环读写并验证 SHA-256；正文不经过 JSON/Base64-in-field 路径，除非发布契约明确如此规定。
 - 若upload contract支持resumable，优先实现session initiation、session URI解析、合法chunk size/alignment、offset/range progress、status probe、retry/expiry和finalize。使用SDK resumable helper时仍要显式设置契约允许的chunk size并验证progress/final success；应用层message chunking不构成使用simple upload的理由。
 
 ## 请求别名与 canonical ID
@@ -123,6 +126,7 @@ Drive 接受 `"root"` 作为 parent/file 请求值，而 `File.parents[]` 返回
 - 对非候选对象执行 ACK/delete/update，或把正匹配但畸形的 Carrier 静默当作噪声。
 - create 成功后立即 list/search 一次，因暂未命中就让 Listener `Start` 失败。
 - 用固定页数扫描创建时间升序列表，却声称一定能找到位于尾部的新对象。
+- 把 response 毫秒时间戳直接传给秒级 query、按十位/十三位猜单位、忽略 RFC3339 offset，或未验证 end/start 与 max/min 顺序。
 - 为了省去 discovery 实现而把可派生 token、tenant ID 或 container ID 改成必填配置。
 - 把请求别名当作响应 canonical ID 比较，导致 create 成功、direct-get 成功但资源
   验证失败，或重启后无法发现已有资源并重复创建。

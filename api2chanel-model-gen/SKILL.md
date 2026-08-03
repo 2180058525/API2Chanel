@@ -49,6 +49,7 @@ Markdown 使用简体中文；官方字段名、endpoint、operation key 和产�
 - Phase 1、4：[`references/strict-feasibility-audit.md`](references/strict-feasibility-audit.md)
 - Phase 2：[`references/resource-relation-graph.md`](references/resource-relation-graph.md)
 - Phase 3：[`references/topology-contract.md`](references/topology-contract.md)、[`references/four-topology-templates.json`](references/four-topology-templates.json)、[`references/generic-four-topology-communication-model.md`](references/generic-four-topology-communication-model.md)
+- Phase 1-3：[`references/carrier-capacity-selection.md`](references/carrier-capacity-selection.md)
 - 全部 Phase：[`references/output-contracts.md`](references/output-contracts.md)、[`references/phase-contracts.md`](references/phase-contracts.md)
 
 只在对应 Phase 加载所需详细参考，避免一次性把全部长文档塞入上下文。
@@ -115,11 +116,13 @@ PUBLISHED or INFEASIBLE
 完整读取 `agents/topology_model_agent.md`。运行：
 
 ```powershell
-python scripts/match_topology.py <run_dir>/api_match.json --write
+python scripts/match_topology.py <run_dir>/api_match.json --list-candidates
+python scripts/match_topology.py <run_dir>/api_match.json --topology <capacity-selected-topology> --write
 python scripts/validate_api_match.py <run_dir>/api_match.json
+python scripts/validate_temporal_contract.py <run_dir>/api_info.json
 ```
 
-不得手改脚本结果。只能从 `candidate_mappings` 选择实际 mapping，物化通用 Envelope、九类 durable state、完整生命周期、分页、容量、ACK、恢复和清理，并把使用的 API 收敛到 `api_info.json.selected_apis`。
+不得手改脚本结果。Matcher 必须枚举全部结构可行 topology 及其 payload-surface-distinct Carrier 字段组合，即使正文/media 组合是 metadata-only 组合的字段超集也不能裁掉；list 只需发现 stable ID 和 routing metadata，payload 可以经 bounded direct-get/download 从正文读取。只能从 `--list-candidates` 结果选择实际 topology/mapping，并按 `carrier-capacity-selection.md` 先淘汰安全原始容量小于 10240 字节的候选，再跨 topology 在其他硬条件相同的候选中选择容量最大的 binding；不得因结构匹配顺序、字段更少或 list 直接带 payload 而选择小字段。随后物化通用 Envelope、九类 durable state、完整生命周期、分页、容量、ACK、恢复和清理，并把使用的 API 收敛到 `api_info.json.selected_apis`。对每个物化 container/partition 还必须发布唯一 `creation_owner` 和有序 bootstrap；`listener_agent_direction_carrier` 固定为 Agent 创建 `agent_container` 与 `uplink_container`、Listener 验证 `clienthello` 后创建 `downlink_container`，禁止双方对同一角色执行 create-if-missing。
 
 ### Phase 4：Credential & Authentication
 
@@ -140,6 +143,7 @@ python scripts/validate_api_match.py <run_dir>/api_match.json
 | `api_match` resource inventory/relations | 禁止 | 创建/写入 | 只读；错误时回退 | 只读 |
 | `api_match.topology_match` | 禁止 | 禁止 | 仅 Matcher 写入 | 只读 |
 | `api_info.selected_apis` 与 runtime contracts | 预建空结构 | 只读 | 写入 | 只读或一致性修正后回退 Phase 3 |
+| `api_info.temporal_contract` | 建立官方字段格式/单位证据 | 禁止 | 收敛转换、顺序关系与 Oracle cases | 只读 |
 | `communication_model.md` | 禁止 | 禁止 | 创建并写非认证模型 | 只写认证章节及其直接引用 |
 | `api_info.auth`、`credential_model` | 只记录原语，不做方案 | 禁止 | 禁止 | 写入 |
 | `auth_setup.md` | 禁止 | 禁止 | 禁止 | 创建/写入 |
@@ -153,6 +157,7 @@ python scripts/validate_api_match.py <run_dir>/api_match.json
 - `directory_status` 与唯一 `contract_source` 合法；
 - 官网完成当前版本和关键语义复核；
 - API 家族、版本、完整 endpoint index、资源候选和 operation 详细契约可追溯；
+- 每个时间字段都记录表示法、精确单位、时区、边界语义和官方证据；禁止只写无单位的 `timestamp`；
 - 不使用 `source_id/source_ids`，只保存直接 URL。
 
 ### Gate G：全量资源图完整
@@ -165,8 +170,12 @@ python scripts/validate_api_match.py <run_dir>/api_match.json
 ### Gate M：拓扑与非认证模型闭合
 
 - Matcher/validator 结果有效，或真实输出 `topology=null`；
+- `api_info.json` 已发布唯一 canonical `platform/protocol/listener_name`，模型首节标识表逐字相等，`validate_release_identity.py` 退出码为 `0`；
 - 实际 mapping 来自候选列表；
+- 每个物化资源角色都有唯一创建者与有序 bootstrap；`listener_agent_direction_carrier` 明确满足 Agent 创建 uplink、Listener 创建 downlink 的单写者约束；
 - runtime operation slice、Carrier classifier、pagination、capacity、durable state、ACK、recovery 和 cleanup 已物化；
+- `temporal_contract` 明确 request/response/state 时间字段的单位、转换公式、舍入/溢出策略、跨字段顺序关系和可执行 Oracle cases，且 `validate_temporal_contract.py` 退出码为 `0`；无时间字段时必须显式 `status=not_applicable` 并说明理由；
+- `carrier_contract.capacity_selection.minimum_safe_raw_bytes=10240`，选中候选达到该下限，并且在满足安全硬条件的候选中具有最大的已证明 `safe_raw_payload_bytes`；官方未给精确上限时保留下界证据，secondary-only 证据带真实平台验证义务；
 - 模型不要求 Code Gen 读取 `api_match.json`。
 
 ### Gate C：凭证与最终发布
@@ -174,6 +183,7 @@ python scripts/validate_api_match.py <run_dir>/api_match.json
 - operator fields、acquisition groups、runtime-derived fields 和 bootstrap dataflow 闭合；
 - `auth_setup.md` 只描述人工取得/配置；
 - `api_info` 和 `communication_model` 包含完整程序化认证；
+- 最终发布前重新运行 `validate_api_match.py`、`validate_release_identity.py` 与 `validate_temporal_contract.py`，返回的 `validator_exit_code` 取三者中任一非零值（全部成功才为 `0`）；
 - hard audits 全部 matched，conditional unknown 有 bounded test obligation；
 - 最终 Validator 退出码为 0，四产物交叉一致。
 
@@ -184,12 +194,14 @@ python scripts/validate_api_match.py <run_dir>/api_match.json
 - 只允许零个或一个 credential set；
 - 真实 AgentID 与平台 resource ID 分离；
 - 完整 pagination，不猜 page size；
-- capacity-derived chunking，不硬编码任意分片；
+- 时间值禁止靠字段名或位数隐式猜单位；平台返回单位、内部持久单位、请求单位及其转换必须逐项声明，所有 start/end、min/max、created/expires 关系必须在统一单位与时区下验证后再发请求；
+- capacity-derived chunking，不硬编码任意分片；单 Carrier 安全原始容量至少 10240 字节，满足其他硬条件后优先选择容量更大的正文/media/blob surface；
 - 先正向识别 Carrier 候选，再严格校验；非候选零副作用；
 - durable delivery commit 后才能 ACK；
 - 物理 ACK 失败时持久化逻辑 ACK，并证明残留与扫描有界；
 - 重启后从九类 durable state 恢复；
 - cleanup 只作用于正匹配的协议资源；
+- 每个物化 container/partition 只能有一个创建方；最终一致性只能由创建方保存返回 ID、direct-get 与有界 visibility wait 收敛，不能由另一方再次 create 收敛；
 - 只有缺少 primitive、限制矛盾、scope 不安全、failure mode 无界或 mandatory test 失败时才判定 infeasible。
 
 ## 回退规则

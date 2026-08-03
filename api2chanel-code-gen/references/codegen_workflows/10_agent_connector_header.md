@@ -46,8 +46,8 @@ private:
     BOOL ParseProfile(const BYTE* data, ULONG size);
     BOOL EnsureAuthenticated();
     BOOL ResolveRuntimeState();
-    BOOL ResolveOrCreateOwnedResources();
-    BOOL VerifyOwnedResources();
+    BOOL ResolveOrCreateAgentOwnedResources();
+    BOOL VerifyAgentOwnedResources();
     BOOL DoHandshake();
     BOOL SendHeartbeat();
     BOOL SendResult(const BYTE* data, ULONG size);
@@ -102,6 +102,9 @@ public:
   temp-file assembly 状态。动态API表必须包含64位seek（Windows为
   `SetFilePointerEx`）、文件create/write/read/close/delete所需函数。不得声明
   `BYTE** chunk_parts`作为大文件接收策略。
+- 四层拓扑即使声明 `downlink` ID，也只能通过 discover/list/get 填充该成员；不得为
+  downlink 声明或生成 create fallback。`ResolveOrCreateAgentOwnedResources` 只允许创建
+  Agent container 与 uplink。
 - 所有信道必须声明 `SendDataChunked`、`AcceptTaskChunk`、
   `OpenChunkTempFile`、`WriteChunkToTempFile`、`ReadChunkTempFile`、
   `FinalizeChunkAssembly`、`ResetChunkState` 及完整状态，并由构造函数初始化、由

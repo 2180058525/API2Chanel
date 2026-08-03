@@ -15,6 +15,23 @@
 - `api_info.json` 保存机器可读 API、认证、状态、ACK、恢复、清理、证据与可行性契约。
 - `communication_model.md` 保存面向工程实现的完整行为模型。
 - `auth_setup.md` 只保存人工配置步骤。
+
+### 1.1 规范标识（跨阶段唯一来源）
+
+- `api_info.json.platform`、`protocol`、`listener_name` 是唯一规范标识；Phase 1 首次发布后，后续 Phase 只能逐字复制，禁止重新缩写、加分隔符、改变大小写或另起别名。确需修改时必须回退 Phase 1，并使全部下游产物失效。
+- `protocol` 必须匹配 `^[a-z][a-z0-9]*$`，使用简洁稳定的平台名或通行简称；禁止包含 `adaptix`、`beacon`、`listener`、`connector`、`channel`、`c2`，无已证明的并行不兼容协议时禁止 `v1`、`v2` 等版本后缀。
+- `listener_name` 必须匹配 `^Beacon[A-Za-z0-9]+$`。目录、metadata、profile、Connector factory 和 adapter 的 `PROTOCOL` 都只能从上述规范值派生，不得各自规范化。
+- `communication_model.md` 标题后的第一节仍为“已物化的平台拓扑”，但该节开头必须先给出下列三行模型标识表；值与 `api_info.json` 逐字相等：
+
+```markdown
+| 字段 | 值 | 说明 |
+|---|---|---|
+| platform | `<api_info.platform>` | 规范值 |
+| protocol | `<api_info.protocol>` | 规范值 |
+| listener_name | `<api_info.listener_name>` | 规范值 |
+```
+
+- 发布前必须同时运行 `validate_api_match.py` 与 `validate_release_identity.py`；任一退出码非零都不得发布。
 - 资源关系只允许 `contains`；`belongs_to`、Carrier、ACK、去重和 cleanup 都不是关系。
 - 不使用 `source_id` 或 `source_ids`。资料直接保存在 `api_info.json.analysis.sources`。
 - `api_info.json` 是受控的 living artifact：API Acquisition Agent 创建 evidence/catalog，Topology Model Agent 写 selected runtime slice，Credential Agent 写 auth、bootstrap 和最终 feasibility。
@@ -115,14 +132,14 @@ transitions、capabilities、strict audits、feasibility、discrepancies 或其�
 | `operations` | 当前资源在建图中已识别的 operation keys，而不只是选中拓扑使用的 operation |
 | `stable_id` | Carrier 是否具有可稳定读取的 ID；只对 Carrier 必需，可以为 `false` |
 | `carrier_operations` | Carrier 已证实的 create/list/get operation 分组；只对 Carrier 存在，各组允许为空 |
-| `carrier_fields` | 实际承载内容的平台字段；只对 Carrier 存在 |
+| `carrier_fields` | 实际承载内容的平台字段或 raw/media body；只对 Carrier 存在 |
 
 `carrier_fields` 中每项直接保存实际映射：
 
-- `path`：平台 request/response 中的真实字段路径；
+- `path`：平台 request/response 中的真实字段路径；正文使用 `$request.media_body`、`$response.media_body` 或等价明确路径；
 - `logical_fields`：该物理字段承载的 `payload`、`agent_id`、`direction`；
 - `write_operations`：能够写该字段的 operation；
-- `read_operations`：能够返回该字段的 list/get operation。
+- `read_operations`：能够返回该字段或正文的 list/get/download operation。
 
 同一逻辑内容的 request path 与 response path 不同时，分别记录 write-only 与 read-only
 字段；未使用的一侧写空数组。Matcher 对字段组合做聚合闭包，不要求单个物理路径同时
@@ -146,11 +163,11 @@ transitions、capabilities、strict audits、feasibility、discrepancies 或其�
 
 ### 2.5 匹配结果
 
-`topology_match` 是 Matcher 唯一生成的字段。成功时只记录第一个匹配拓扑：
+`topology_match` 是 Matcher 唯一生成的字段。Phase 3 先通过 `--list-candidates` 枚举所有结构可行 topology，再进行全局容量选择；成功时文件只记录最终通过 `--topology` 交给 Matcher 的选中拓扑：
 
 - `topology`：选中的拓扑名称；
 - `candidate_mappings`：该拓扑所有合法角色映射；Carrier 角色统一命名为 `carrier`；
-- `carrier_field_mappings`：每个候选实际使用的平台字段映射；
+- `carrier_field_mappings`：每个候选实际使用的平台字段映射；同一角色映射存在多个 payload-surface-distinct 字段组合时分别输出候选，不能只保留字段数最少的一项；只有未增加任何 payload-capable surface 的冗余超集才可裁掉；
 - `blockers=[]`；
 - `generated_by="deterministic_topology_matcher"`。
 
@@ -175,15 +192,15 @@ Matcher 在完整图上枚举角色和边，但只接受满足以下闭包的 Ca
 - `stable_id=true`；
 - create/list/get 三组 operation 均存在；
 - create operation 均能写入选中的实际字段；
-- list 和 get operation 均能读取选中的实际字段；
+- get/download operation 能读取选中的实际 payload；list 只需返回 stable ID 和候选分类所需 routing metadata，不要求载荷 list-visible；
 - 字段组合承载 `payload` 以及所选拓扑未物化的 `agent_id`/`direction`。
 
-匹配器按模板强到弱检查，找到第一个成功拓扑后立即停止，不保存其他拓扑的结果。
+`--list-candidates` 按模板顺序枚举全部结构可行拓扑，不提前停止；该枚举只输出到 stdout，不进入发布 schema。`--write` 在存在候选时必须显式提供经全局容量门禁选中的 topology，发布文件不保存其他拓扑的结果。
 作为拓扑证明的每条 `contains` 边必须同时具有 `create_child`、`list_children`、`direct_get`；能力不完整的边保留在输入图中，但不参与该次拓扑映射。Matcher 不得裁剪 `resource_inventory` 或 `relations`。
 
 ## 3. `api_info.json`
 
-该文件保存通信状态机实际使用的机器可读契约。最低结构：
+该文件保存通信状态机实际使用的机器可读契约。`carrier_contract.capacity_selection` 必须符合 `carrier-capacity-selection.md`：硬下限为 10240 raw bytes，记录全部候选、机器可读 write/read/discovery surface、证据等级、下界/精确上限、安全容量计算和最终最大容量选择。secondary-only 下界必须携带真实平台验证义务。最低结构：
 
 ```json
 {
@@ -239,6 +256,14 @@ Matcher 在完整图上枚举角色和边，但只接受满足以下闭包的 Ca
   },
   "credential_model": {},
   "selected_apis": {},
+  "temporal_contract": {
+    "status": "required|not_applicable",
+    "reason": "required when status=not_applicable",
+    "fields": [],
+    "conversions": [],
+    "relations": [],
+    "oracle_cases": []
+  },
   "carrier_contract": {
     "resource": "message",
     "create_operation_keys": [],
@@ -248,7 +273,15 @@ Matcher 在完整图上枚举角色和边，但只接受满足以下闭包的 Ca
     "parent_or_scope_path": "",
     "terminal_state_path": "",
     "logical_fields": [],
-    "list_item_classification": {}
+    "list_item_classification": {},
+    "capacity_selection": {
+      "minimum_safe_raw_bytes": 10240,
+      "candidates": [],
+      "selected_payload_binding": {},
+      "selected_safe_raw_payload_bytes": 0,
+      "selection_rule": "hard_gates_then_max_safe_raw_capacity",
+      "evidence_status": ""
+    }
   },
   "state_transitions": [],
   "ack_contract": {},
@@ -295,6 +328,24 @@ test obligation。
 - control errors 只保留影响控制流的 `fatal`、`retryable`、`terminal_or_not_found` 分类。
 
 `selected_apis` 只包含实际 mapping 和状态机使用的 operation；未选资源的 operation 继续保留在 Phase 1 index，不复制进 runtime slice。
+
+#### 时间契约
+
+`temporal_contract` 对全部 selected operations 做显式时间审计。没有时间字段时使用
+`status=not_applicable`、非空 `reason` 和四个空数组；否则使用 `status=required`：
+
+- `fields[]`：唯一 `id`、`operation_key`、真实 `path`、`location`、`representation`、精确
+  `unit`、`timezone` 与 `source`。Unix epoch 必须写 seconds/milliseconds/microseconds/nanoseconds；
+  RFC3339/date 不得伪装成 epoch。禁止裸写 `timestamp`；
+- `conversions[]`：source/target field、确定性 formula、rounding 与 overflow。高水位按平台
+  返回单位持久化，在请求边界显式转换；不得按数值位数猜单位；
+- `relations[]`：统一单位/时区后的 `< <= > >=` 关系、normalization 与 `on_violation`；
+- `oracle_cases[]`：至少给出 operation、canonical variant、check、input 与 expected。存在转换时
+  必须覆盖 `unit_conversion`；存在关系时必须覆盖 `valid_boundary` 与 `reversed_range`，按适用性再覆盖
+  equal boundary、future value 和 timezone offset。
+
+发布前运行 `scripts/validate_temporal_contract.py <run_dir>/api_info.json`。Mock adapter 的
+`PLATFORM_CONTRACT.temporal_contract` 必须与该对象逐值相等，不能自行弱化。
 
 `analysis.resource_catalog_coverage` 记录本次遍历的 API 家族、版本、官方对象/endpoint 索引来源和被排除的非一等资源对象；完整资源清单本身只保存在 `api_match.json.resource_inventory`，不在这里复制一份。
 

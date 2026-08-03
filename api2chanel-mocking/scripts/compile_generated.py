@@ -12,6 +12,9 @@ import sys
 from pathlib import Path
 
 
+DEFAULT_E2E_MAX_WORKERS = 5
+
+
 def run(
     command: list[str],
     cwd: Path,
@@ -180,6 +183,84 @@ def connector_semantic_errors(connector_cpp: Path) -> list[str]:
                 "runtime logs would retain placeholders such as %s or %lu"
             )
 
+    return errors
+
+
+def agent_identity_semantic_errors(connector_cpp: Path) -> list[str]:
+    """Reject the recurring encrypted-beat AgentID confusion before runtime."""
+    source = connector_cpp.read_text(encoding="utf-8", errors="replace")
+    errors: list[str] = []
+    framework_agent_id = re.search(
+        r"(?:this\s*->\s*)?agent\s*->\s*info\s*->\s*agent_id\b",
+        source,
+    )
+    if framework_agent_id is None:
+        errors.append(
+            "AgentID contract: Connector must obtain the real AgentID from "
+            "this->agent->info->agent_id after SetAgent"
+        )
+
+    fixed_index = re.compile(
+        r"\b(?:beat|beat_data)\s*\[\s*[4-7]\s*\]",
+        re.IGNORECASE,
+    )
+    fixed_pointer = re.compile(
+        r"\b(?:beat|beat_data)\s*\+\s*4\b",
+        re.IGNORECASE,
+    )
+    if fixed_index.search(source) or fixed_pointer.search(source):
+        errors.append(
+            "AgentID contract: Connector reads encrypted beat bytes 4..7; beat is opaque "
+            "ciphertext and must only be copied/transported"
+        )
+    return errors
+
+
+def generated_identity_errors(run_dir: Path, listener_dir: Path, connector_cpp: Path) -> list[str]:
+    """Compare generated names with the sole canonical identity in api_info.json."""
+    errors: list[str] = []
+    try:
+        api_info = json.loads((run_dir / "api_info.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"identity contract: cannot read api_info.json: {exc}"]
+    protocol = api_info.get("protocol")
+    listener_name = api_info.get("listener_name")
+    if not isinstance(protocol, str) or not protocol:
+        errors.append("identity contract: api_info.protocol is missing")
+        return errors
+    if not isinstance(listener_name, str) or not re.fullmatch(r"Beacon[A-Za-z0-9]+", listener_name):
+        errors.append("identity contract: api_info.listener_name is missing or invalid")
+        return errors
+
+    values: dict[str, str] = {}
+    config_path = listener_dir / "config.yaml"
+    for raw in config_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if ":" in raw and not raw.lstrip().startswith("#"):
+            key, value = raw.split(":", 1)
+            values[key.strip()] = value.strip().strip("\"'")
+    if values.get("protocol") != protocol:
+        errors.append(
+            "identity contract: Listener config protocol differs from api_info.protocol: "
+            f"expected={protocol!r}, actual={values.get('protocol')!r}"
+        )
+    if values.get("listener_name") != listener_name:
+        errors.append(
+            "identity contract: Listener config listener_name differs from api_info.listener_name: "
+            f"expected={listener_name!r}, actual={values.get('listener_name')!r}"
+        )
+    expected_dir = f"beacon_listener_{protocol}"
+    if listener_dir.name != expected_dir:
+        errors.append(
+            f"identity contract: listener directory must be {expected_dir!r}, "
+            f"got {listener_dir.name!r}"
+        )
+    connector_suffix = listener_name.removeprefix("Beacon")
+    expected_connector = f"Connector{connector_suffix}.cpp"
+    if connector_cpp.name != expected_connector:
+        errors.append(
+            f"identity contract: Connector filename must be {expected_connector!r}, "
+            f"got {connector_cpp.name!r}"
+        )
     return errors
 
 
@@ -354,26 +435,113 @@ def universal_chunk_semantic_errors(
     return errors
 
 
+def carrier_capacity_semantic_errors(
+    run_dir: Path,
+    listener_dir: Path,
+    connector_cpp: Path,
+) -> list[str]:
+    errors: list[str] = []
+    api_info_path = run_dir / "api_info.json"
+    try:
+        api_info = json.loads(api_info_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"capacity contract: cannot read api_info.json: {exc}"]
+    carrier_contract = api_info.get("carrier_contract")
+    selection = (
+        carrier_contract.get("capacity_selection")
+        if isinstance(carrier_contract, dict)
+        else None
+    )
+    if not isinstance(selection, dict):
+        return ["capacity contract: carrier_contract.capacity_selection is missing"]
+    selected_safe = selection.get("selected_safe_raw_payload_bytes")
+    if selection.get("minimum_safe_raw_bytes") != 10240:
+        errors.append("capacity contract: minimum_safe_raw_bytes must equal 10240")
+    if not isinstance(selected_safe, int) or selected_safe < 10240:
+        errors.append("capacity contract: selected_safe_raw_payload_bytes must be >= 10240")
+        return errors
+
+    connector_text = connector_cpp.read_text(encoding="utf-8", errors="replace")
+    listener_text = "\n".join(
+        path.read_text(encoding="utf-8", errors="replace")
+        for path in listener_dir.rglob("*.go")
+    )
+    connector_match = re.search(
+        r"\bCHUNK_RAW_SIZE\b[^=;\r\n]*=\s*(\d+)", connector_text
+    )
+    listener_match = re.search(
+        r"\b(?:chunkRawSize|CHUNK_RAW_SIZE)\b[^=;\r\n]*=\s*(\d+)",
+        listener_text,
+    )
+    if connector_match is None:
+        errors.append("capacity contract: Connector lacks literal CHUNK_RAW_SIZE")
+    if listener_match is None:
+        errors.append("capacity contract: Listener lacks literal chunkRawSize")
+    if connector_match is not None and listener_match is not None:
+        connector_size = int(connector_match.group(1))
+        listener_size = int(listener_match.group(1))
+        if connector_size != listener_size:
+            errors.append("capacity contract: Listener and Connector chunk sizes differ")
+        if connector_size < 10240:
+            errors.append("capacity contract: CHUNK_RAW_SIZE must be >= 10240")
+        if connector_size > selected_safe:
+            errors.append(
+                "capacity contract: CHUNK_RAW_SIZE exceeds selected_safe_raw_payload_bytes"
+            )
+    return errors
+
+
+def materialized_selected_topology(model_text: str) -> str:
+    section_match = re.search(
+        r"(?ms)^##\s*已物化的平台拓扑\s*$\n(?P<body>.*?)(?=^##\s|\Z)",
+        model_text,
+    )
+    if not section_match:
+        return ""
+    section = section_match.group("body")
+    selected_match = re.search(
+        r"(?:选中|已选)拓扑\s*(?:为|[:：=])\s*`?([a-z][a-z0-9_]*)`?",
+        section,
+        re.IGNORECASE,
+    )
+    if selected_match:
+        return selected_match.group(1).lower()
+    table_match = re.search(
+        r"(?im)^\|\s*(?:topology|拓扑)\s*\|\s*`?([a-z][a-z0-9_]*)`?\s*\|",
+        section,
+    )
+    return table_match.group(1).lower() if table_match else ""
+
+
 def file_object_semantic_errors(
     run_dir: Path,
     listener_dir: Path,
     connector_cpp: Path,
 ) -> list[str]:
     api_info_path = run_dir / "api_info.json"
-    api_match_path = run_dir / "api_match.json"
-    if not api_info_path.exists() or not api_match_path.exists():
+    model_path = run_dir / "communication_model.md"
+    if not api_info_path.exists() or not model_path.exists():
         return []
     try:
         api_info = json.loads(api_info_path.read_text(encoding="utf-8"))
-        api_match = json.loads(api_match_path.read_text(encoding="utf-8"))
+        model_text = model_path.read_text(encoding="utf-8", errors="replace")
     except (OSError, json.JSONDecodeError):
         return []
 
-    mapping = api_match.get("candidate_mapping", {})
-    mapping_values = " ".join(str(value).lower() for value in mapping.values())
+    runtime_slice = json.dumps(
+        {
+            "selected_apis": api_info.get("selected_apis", {}),
+            "carrier_contract": api_info.get("carrier_contract", {}),
+        },
+        ensure_ascii=False,
+    ).lower()
+    selected_topology = materialized_selected_topology(model_text)
     is_file_object = (
-        api_match.get("selected_topology") == "listener_agent_direction_carrier"
-        and any(marker in mapping_values for marker in ("file", "folder", "object", "blob"))
+        selected_topology == "listener_agent_direction_carrier"
+        and any(
+            marker in runtime_slice
+            for marker in ("file", "folder", "blob", "media_body", "upload_session")
+        )
     )
     if not is_file_object:
         return []
@@ -483,6 +651,13 @@ def summarize_e2e_output(output: str, returncode: int) -> dict:
             "tasks_queued": tasks_queued if isinstance(tasks_queued, int) else 0,
             "task_update_count": len(task_updates) if isinstance(task_updates, list) else 0,
             "distinct_task_update_count": len(task_update_ids) if isinstance(task_update_ids, dict) else 0,
+            "lifecycle_evidence": result.get("lifecycle_evidence", {}),
+            "multipart_driver": result.get("multipart_driver", {}),
+            "listener_stdout_tail": (
+                result.get("listener_stdout_tail", "")
+                if not item.get("ok")
+                else ""
+            ),
             "error": str(item.get("error", result.get("error", ""))),
         })
     contract_ok = bool(variants) and all(
@@ -524,6 +699,73 @@ def failed_variants_from_report(report_path: Path) -> list[str]:
     raise SystemExit("--failed-only requested, but the prior report contains no failed variants")
 
 
+def normalize_adapter_reference(value: str | None, cwd: Path | None = None) -> str | None:
+    """Resolve filesystem adapter arguments before subprocess cwd changes."""
+    if not value:
+        return value
+    candidate = Path(value)
+    if not candidate.is_absolute() and cwd is not None:
+        candidate = cwd / candidate
+    if candidate.exists():
+        return str(candidate.resolve())
+    return value
+
+
+def cleanup_test_artifacts(run_dir: Path, skill_root: Path) -> dict:
+    """Remove per-run test staging while preserving audit and generated source artifacts."""
+    removed: list[str] = []
+    errors: list[str] = []
+    work_root = (skill_root / "test_layer" / "work").resolve()
+    safe_prefix = re.sub(r"[^A-Za-z0-9_.-]+", "-", run_dir.name).strip("-.") or "run"
+
+    targets: list[Path] = []
+    if work_root.exists():
+        for child in work_root.iterdir():
+            if child.name == safe_prefix or child.name.startswith(safe_prefix + "-"):
+                targets.append(child)
+    targets.extend(path for path in run_dir.rglob("__pycache__") if path.is_dir())
+    targets.extend(
+        path for path in (run_dir / ".pytest_cache", run_dir / ".mypy_cache")
+        if path.exists()
+    )
+
+    for target in sorted(set(targets), key=lambda item: len(item.parts), reverse=True):
+        try:
+            resolved = target.resolve()
+            allowed = (
+                resolved == work_root
+                or work_root in resolved.parents
+                or run_dir in resolved.parents
+            )
+            if not allowed:
+                errors.append(f"refused cleanup outside approved roots: {resolved}")
+                continue
+            if resolved.is_dir():
+                shutil.rmtree(resolved)
+            elif resolved.exists():
+                resolved.unlink()
+            removed.append(str(resolved))
+        except OSError as exc:
+            errors.append(f"{target}: {type(exc).__name__}: {exc}")
+
+    for pyc in run_dir.rglob("*.pyc"):
+        try:
+            pyc.unlink()
+            removed.append(str(pyc.resolve()))
+        except OSError as exc:
+            errors.append(f"{pyc}: {type(exc).__name__}: {exc}")
+
+    return {
+        "removed": sorted(set(removed)),
+        "errors": errors,
+        "retained_audit_artifacts": [
+            str(run_dir / "test_adapter.py"),
+            str(run_dir / "adapter_freeze.json"),
+            str(run_dir / "compile_report.json"),
+        ],
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Compile and optionally e2e-test generated Adaptix C2 modules.")
     parser.add_argument("run_dir", type=Path)
@@ -534,12 +776,28 @@ def main() -> int:
     parser.add_argument("--agent-timeout", type=int, default=45)
     parser.add_argument("--task-codec-command", default="pwd")
     parser.add_argument("--e2e-variants", help="Comma-separated functional test variants; defaults to all applicable TEST_VARIANTS")
-    parser.add_argument("--failed-only", action="store_true", help="Run only variants marked failed in the existing compile_report.json")
-    parser.add_argument("--max-workers", type=int, default=2, help="Maximum concurrent e2e variants; ports are allocated from --mock-port")
+    parser.add_argument(
+        "--failed-only",
+        action="store_true",
+        help=(
+            "Run only variants marked failed in the existing compile_report.json; "
+            "already-passing variants stay skipped until the mandatory final full regression"
+        ),
+    )
+    parser.add_argument(
+        "--max-workers",
+        type=int,
+        default=DEFAULT_E2E_MAX_WORKERS,
+        help=(
+            "Maximum concurrent e2e variants (default: 5); each variant receives "
+            "an isolated port, platform state, Listener, and Agent"
+        ),
+    )
     parser.add_argument("--keep-test-work", action="store_true", help="Preserve staged test/build directories instead of cleaning them")
     args = parser.parse_args()
 
     run_dir = args.run_dir.resolve()
+    args.adapter = normalize_adapter_reference(args.adapter, Path.cwd())
     if args.failed_only:
         if args.e2e_variants:
             raise SystemExit("--failed-only and --e2e-variants are mutually exclusive")
@@ -590,6 +848,20 @@ def main() -> int:
                 "summary": "independently audited adapter and contract inputs are frozen",
                 "details": freeze_result,
             })
+            report.append({
+                "level": "platform_temporal_contract",
+                "status": "pass",
+                "summary": "platform time formats, units, conversions, relations, and Oracle cases are independently audited",
+                "details": freeze_result.get("temporal_contract", {}),
+            })
+            repair_history = freeze_result.get("oracle_repair_history", [])
+            if repair_history:
+                report.append({
+                    "level": "oracle_repair_history",
+                    "status": "pass",
+                    "summary": "evidence-backed Oracle repairs were re-audited and re-frozen",
+                    "details": {"repairs": repair_history},
+                })
         except Exception as exc:
             report.append({
                 "level": "adapter_freeze",
@@ -597,22 +869,34 @@ def main() -> int:
                 "summary": "adapter must be independently audited and frozen before code testing",
                 "details": {"error": f"{type(exc).__name__}: {exc}"},
             })
+            cleanup = cleanup_test_artifacts(run_dir, skill_root)
+            report.append({
+                "level": "test_artifact_cleanup",
+                "status": "pass" if not cleanup["errors"] else "fail",
+                "summary": "temporary test artifacts removed" if not cleanup["errors"] else "temporary test artifact cleanup failed",
+                "details": cleanup,
+            })
             report_path = run_dir / "compile_report.json"
             report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
             print(json.dumps({"status": "fail", "report": str(report_path)}, indent=2))
             return 1
 
-    semantic_errors = connector_semantic_errors(connector_cpp)
+    semantic_errors = generated_identity_errors(run_dir, listener_dir, connector_cpp)
+    semantic_errors.extend(connector_semantic_errors(connector_cpp))
+    semantic_errors.extend(agent_identity_semantic_errors(connector_cpp))
     semantic_errors.extend(endpoint_injection_errors(listener_dir, connector_cpp))
     semantic_errors.extend(universal_chunk_semantic_errors(listener_dir, connector_cpp))
+    semantic_errors.extend(
+        carrier_capacity_semantic_errors(run_dir, listener_dir, connector_cpp)
+    )
     semantic_errors.extend(file_object_semantic_errors(run_dir, listener_dir, connector_cpp))
     report.append({
         "level": "connector_semantic_contract",
         "status": "pass" if not semantic_errors else "fail",
         "summary": (
-            "connector endpoint, time-unit, logging, and model-specific semantic contracts passed"
+            "connector endpoint, framework sleep-unit, logging, and model-specific semantic contracts passed; platform API time semantics are enforced separately by temporal_contract Oracle cases"
             if not semantic_errors
-            else "generated code violates endpoint, time-unit, logging, or model-specific semantic contracts"
+            else "generated code violates endpoint, framework sleep-unit, logging, or model-specific semantic contracts"
         ),
         "details": {
             "connector_cpp": str(connector_cpp),
@@ -745,6 +1029,13 @@ def main() -> int:
                 },
             })
 
+    cleanup = cleanup_test_artifacts(run_dir, skill_root)
+    report.append({
+        "level": "test_artifact_cleanup",
+        "status": "pass" if not cleanup["errors"] else "fail",
+        "summary": "temporary test artifacts removed" if not cleanup["errors"] else "temporary test artifact cleanup failed",
+        "details": cleanup,
+    })
     report_path = run_dir / "compile_report.json"
     report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     status = "pass" if all(item["status"] == "pass" for item in report) else "fail"

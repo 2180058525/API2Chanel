@@ -54,9 +54,9 @@
 - 每个资源的全部角色属性；无拓扑角色时使用空数组，同一资源允许多角色；
 - Carrier 已证实的 create/list/get 与真实 `carrier_fields`，允许部分能力供算法判定；
 - 只含 `contains`、但覆盖全部已验证直接包含关系的关系图，允许记录部分 capability；
-- 唯一 `topology_match`：选中拓扑、候选角色映射、实际 Carrier 字段映射和 blockers。
+- 唯一 `topology_match`：先由 Matcher 枚举所有结构可行 topology、经全局容量比较后写入的选中拓扑、该拓扑候选角色映射、实际 Carrier 字段映射和 blockers。
 
-Matcher 从全量图中推导可建立拓扑的闭合子图，不得删除未使用或不完整的节点与边。消费者：Model Gen matcher/validator；Pipeline 只读取 topology 与 blockers；Mocking 只读并交叉核对模型使用的 topology/mapping 确实来自完整资源图。禁止交给 Code Gen，禁止让 Mocking 从中推导运行时 API、状态机或认证。
+Matcher 从全量图中推导可建立拓扑的闭合子图，不得删除未使用或不完整的节点与边。消费者：Model Gen matcher/validator；Pipeline 只读取 topology 与 blockers。禁止交给 Code Gen 或 Mocking；第三阶段直接信任 Gate M 已发布身份，并只读取 `api_info.json` 与 `communication_model.md`。
 
 ### `api_info.json`
 
@@ -65,14 +65,17 @@ Matcher 从全量图中推导可建立拓扑的闭合子图，不得删除未使
 必须包含：
 
 - schema、平台、canonical `protocol`、`listener_name`、API version/base URLs；
+- `protocol` 是跨阶段唯一命名源，必须满足 Model-Gen output contract；下游禁止再次缩写或规范化。模型首节的 `platform/protocol/listener_name` 标识表必须逐字复制这些值；
 - APIs.guru MCP 查询结果、官网时效性复核、唯一 contract source、完整 operation/resource index 和候选 operation 详细契约；
 - 单一 credential model、operator fields、runtime-derived fields；
 - token exchange、request injection、refresh、expiry/revocation 和 Listener/Agent 使用契约；
 - 只含通信状态机实际使用 operation 的 consumer-driven execution slice；
 - 每个 operation 的 request、success response、consumed fields、state effects、pagination、capacity 和控制流错误分类；
 - Carrier 字段绑定、候选/非候选两阶段分类；
+- `carrier_contract.capacity_selection`：全部 topology/binding 容量候选、证据/下界、`minimum_safe_raw_bytes=10240`、唯一 selected binding、通过安全硬门禁后最大的 `selected_safe_raw_payload_bytes`；
 - 九类 durable state contract；
 - API-shaped mock state、副作用、分页场景和所有 `test_required` test obligations。
+- `temporal_contract`：每个时间字段的表示法/精确单位/时区/来源、跨单位转换、舍入/溢出、start/end 或 min/max 关系，以及 unit-conversion/valid-boundary/reversed-range Oracle cases；无时间字段时显式 not_applicable。
 - API 发现、官方来源、bootstrap proof 与最终 feasibility/strict audits。
 
 Model Gen 内部由 API Acquisition 创建该文件，Topology Model 写 selected runtime slice，Credential Analysis 写 auth、bootstrap 和最终 feasibility；这些是同一共享上下文中的受控更新，不是跨阶段新增交接文件。
@@ -93,7 +96,7 @@ Model Gen 内部由 API Acquisition 创建该文件，Topology Model 写 selecte
 
 必须包含官方入口、当前可证实的 UI 步骤、权限/scopes、凭证申请与授权、需要人工输入的最小字段、自动派生字段、验证、刷新/撤销、安全存储和排错。若官方材料未固定 UI 标签，必须显式说明，禁止编造。
 
-消费者：人工 operator、Mocking 可选。禁止交给 Code Gen。
+消费者：仅人工 operator。禁止交给 Code Gen 或 Mocking。
 
 ## 4. 第二阶段产物
 
@@ -115,7 +118,9 @@ Listener 目录包含 Code Gen Skill 规定的完整构建、元数据、UI 配�
 
 ### `test_adapter.py` 与 `adapter_freeze.json`
 
-`test_adapter.py` 是第三阶段只依据第一阶段契约构造的平台 Oracle；在创建和审计它之前不得读取 `generated/**`。`adapter_freeze.json` 绑定四个第一阶段产物和 adapter 的 hash。freeze 后两者均只读，generated-code repair 不得改写或重新冻结。
+`test_adapter.py` 是第三阶段只依据 `api_info.json` 与 `communication_model.md` 构造的平台 Oracle；在创建和审计它之前不得读取 `generated/**`。`adapter_freeze.json` 只绑定这两个输入和 adapter 的 hash。
+
+freeze 后默认只读。若独立证据唯一证明 adapter 自身缺陷且修复不削弱断言，第三阶段的 Oracle Evidence Repair owner 可修改 adapter、完整重审计并 evidence-backed replace freeze。证据、前后 adapter hash、旧 freeze hash、两个契约未变化结论及完整重验证计划必须嵌入 freeze，并由最终报告复制；其他阶段不得重冻结。
 
 ### `compile_report.json`
 
@@ -129,28 +134,30 @@ Listener 目录包含 Code Gen Skill 规定的完整构建、元数据、UI 配�
 - 每个功能与故障注入 variant 的结果和关键计数；
 - 完整 e2e 结果；
 - 仅针对生成代码的修复摘要；
+- `oracle_repair_history`：每次解冻的独立证据、前后 hash、断言强度和完整重验证结论；
+- `test_artifact_cleanup`：删除 staging、payload、Mock state、日志副本、缓存和临时证据的结果；
 - 最终 `pass`/`fail` 与 blockers。
 
-Mocking 可以修改第二阶段生成代码，但不得修改第一阶段四个产物、冻结 adapter 或 AdaptixC2 源码树。
+Mocking 可以修改第二阶段生成代码；仅 Oracle Evidence Repair 可按上述证据契约修改 adapter 和重冻结。不得修改两个第三阶段输入或 AdaptixC2 源码树。
 
 ## 6. 读写权限矩阵
 
 | 文件 | Model Gen | Code Gen | Mocking | Pipeline |
 |---|---|---|---|---|
-| `api_match.json` | 读写 | 禁止读取 | 只读 topology/mapping 交叉核对 | 只读 topology/blockers |
+| `api_match.json` | 读写 | 禁止读取 | 禁止读取 | 只读 topology/blockers |
 | `api_info.json` | 读写 | 只读 | 只读 | 只读路径/门禁 |
 | `communication_model.md` | 读写 | 只读 | 只读 | 只读路径/门禁 |
-| `auth_setup.md` | 读写 | 禁止读取 | 可选只读 | 只读路径 |
+| `auth_setup.md` | 读写 | 禁止读取 | 禁止读取 | 只读路径 |
 | `generated/**` | 禁止写入 | 初次生成 | 可修复 | 只读路径 |
-| `test_adapter.py`、`adapter_freeze.json` | 禁止写入 | 禁止读取 | Phase A 创建，freeze 后只读 | 只读路径/门禁 |
+| `test_adapter.py`、`adapter_freeze.json` | 禁止写入 | 禁止读取 | Phase A 创建；仅 Oracle Evidence Repair 可证据化改写/重冻结 | 只读路径/门禁 |
 | `compile_report.json` | 禁止写入 | 禁止写入 | 读写 | 只读门禁字段 |
 
 ## 7. 门禁与回退
 
 | 门禁 | 通过条件 | 失败 owner |
 |---|---|---|
-| Gate M | 四文件存在，`api_match.topology_match.topology` 非空、拓扑 validator=0、`api_info.feasibility.feasible=true` 且 tier 合法 | Model Gen |
+| Gate M | 四文件存在，`api_match.topology_match.topology` 非空、拓扑 validator=0、release identity validator=0、temporal contract validator=0、`api_info.feasibility.feasible=true` 且 tier 合法；selected Carrier safe raw ≥10240 且为全局硬门禁后最大容量 | Model Gen |
 | Gate C | Listener 目录与两个 Connector 文件存在，Code Gen 返回 pass | Code Gen |
-| Gate T | freeze、编译、semantic、variants、完整 e2e 全部通过 | Mocking；若证实契约缺陷则回退对应上游 owner |
+| Gate T | freeze、编译、AgentID/semantic、platform temporal Oracle、≥10240-byte capacity preflight、variants、完整 e2e、Oracle repair evidence history 与测试临时产物清理全部通过 | Mocking；若证实契约缺陷则回退对应上游 owner |
 
 下游报告上游缺陷时，记录具体文件、字段或章节及失败证据，然后停止。不得由下游直接改写上游契约。

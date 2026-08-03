@@ -130,6 +130,7 @@ type TransportXxx struct {
 - 使用启动时间和墓碑来区分正常恢复与孤立的旧通道。
 - 对于 task/result 下发，按照 `16_chunking_and_reassembly.md` 对大负载进行分片：发送方拆分为带有相同 `msg_id` 和顺序 `seq`/`total` 的分片 API 对象；接收方通过 `recvChunks` map 进行重组；分片之间延迟以尊重通道速率限制；清理过期的部分组装。
 - 对于File/Object模型，保存root与每Agent三类folder IDs。根扫描只用于发现candidate Agent folder；valid clienthello后才建connection/downlink。每个connection loop只poll自己的uplink，不得扫描共享root files或其他Agent folders。
+- 对于 `listener_agent_direction_carrier`，Listener 对 agent folder 与 uplink folder 是 discover-only：允许完整分页 find、direct-get 与 marker/parent 验证，禁止 create。只有在 valid clienthello 已校验并 durable commit registration 后，Listener 才能 find/create downlink、保存返回 ID、direct-get 验证并写 serverhello。即使 list 暂时看不到 Agent 刚创建的 uplink，也只能有界重试发现，绝不能补建第二个 uplink。
 - `Stop()`不得自行递归删除File/Object Listener root；根删除只有在一阶段契约和用户显式要求时启用。
 
 ## 常见错误

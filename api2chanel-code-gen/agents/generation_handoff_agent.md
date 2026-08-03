@@ -22,12 +22,20 @@
 4. 实际拓扑资源、scope/parent、ownership、Agent/Direction 隔离；
 5. 所有 selected operation 的 method/path/params/body/response fields/errors；
 6. create→direct-get→list visibility、完整分页和 checkpoint；
-7. Envelope、正向候选分类、AgentID/Beat/crypto；
-8. 无条件 chunking/reassembly、容量约束、乱序/重复/恢复；
-9. durable commit、物理/逻辑 ACK、cleanup 与 tombstone；
-10. 九类 durable state、全部 crash windows 与恢复入口；
-11. 多 Agent 公平性、rate limit、outstanding 和 generation；
-12. 编译期 Mock endpoint、variants 所需可观察点与测试义务。
+7. `temporal_contract` 全字段覆盖：原生单位持久化、显式转换、舍入/溢出、统一时区与所有关系验证；逐项定位反向区间在 HTTP 前失败的源码证据；
+8. Envelope、正向候选分类、AgentID/Beat/crypto；
+9. 无条件 chunking/reassembly、容量约束、乱序/重复/恢复；确认双方都实现唯一 selected payload binding、`CHUNK_RAW_SIZE >= 10240`，且没有回退到未选中的小字段；
+10. durable commit、物理/逻辑 ACK、cleanup 与 tombstone；
+11. 九类 durable state、全部 crash windows 与恢复入口；
+12. 多 Agent 公平性、rate limit、outstanding 和 generation；
+13. 编译期 Mock endpoint、variants 所需可观察点与测试义务。
+14. 逐角色 creation-owner 与 bootstrap 顺序；对四层拓扑给出 Listener 无 uplink create、Connector 无 downlink create 的正反向源码证据。
+
+其中第 1 与第 7 项必须形成两个不可省略的反向检查：
+
+- 规范标识：列出 `api_info`、模型首节、Listener config/profile、Connector factory/源码常量和输出路径中的实际值；所有 `protocol` 必须逐字相等，不能把分隔形式与压缩形式视为别名。
+- AgentID：指出 Connector 中读取 `agent->info->agent_id` 的位置，并搜索确认不存在从 encrypted `beat` 固定偏移 4..7 解析 ID 的路径；指出 Listener 中“先解密 beat、再解析 4..7、再与平台元数据比较、最后调用 Teamserver”的同一函数路径。只有正向证据和禁止模式都通过才可返回 `status=pass`。
+- 方向资源单写者：定位 Connector 创建 agent/uplink 与 Listener 创建 downlink 的 call site；同时检查 Listener 不会创建 uplink、Connector 不会创建 downlink。任一越权 create 都必须在 `generated/**` 修正后才能 `pass`。
 
 ## 判定
 
