@@ -70,7 +70,7 @@ Matcher 从全量图中推导可建立拓扑的闭合子图，不得删除未使
 - 单一 credential model、operator fields、runtime-derived fields；
 - token exchange、request injection、refresh、expiry/revocation 和 Listener/Agent 使用契约；
 - 只含通信状态机实际使用 operation 的 consumer-driven execution slice；
-- 每个 operation 的 request、success response、consumed fields、state effects、pagination、capacity 和控制流错误分类；
+- 每个 operation 的 request、success response、consumed fields、state effects、pagination、capacity 和控制流错误分类；`consumed_fields` 的每个字段必须显式声明 `in` 来源（`response`/`path`/`query`/`header`/`request`/`derived`），只有 `in: response` 允许 `data.*` 响应体指针，`in: path` 必须使用 operation path 中的 `{placeholder}` 且响应体不回显；
 - Carrier 字段绑定、候选/非候选两阶段分类；
 - `carrier_contract.capacity_selection`：全部 topology/binding 容量候选、证据/下界、`minimum_safe_raw_bytes=10240`、唯一 selected binding、通过安全硬门禁后最大的 `selected_safe_raw_payload_bytes`；
 - 九类 durable state contract；
@@ -156,7 +156,7 @@ Mocking 可以修改第二阶段生成代码；仅 Oracle Evidence Repair 可按
 
 | 门禁 | 通过条件 | 失败 owner |
 |---|---|---|
-| Gate M | 四文件存在，`api_match.topology_match.topology` 非空、拓扑 validator=0、release identity validator=0、temporal contract validator=0、`api_info.feasibility.feasible=true` 且 tier 合法；selected Carrier safe raw ≥10240 且为全局硬门禁后最大容量 | Model Gen |
+| Gate M | 四文件存在，`api_match.topology_match.topology` 非空、拓扑 validator=0、release identity validator=0、temporal contract validator=0、consumed-fields validator=0、`api_info.feasibility.feasible=true` 且 tier 合法；selected Carrier safe raw ≥10240 且为全局硬门禁后最大容量 | Model Gen |
 | Gate C | Listener 目录与两个 Connector 文件存在，Code Gen 返回 pass | Code Gen |
 | Gate T | freeze、编译、AgentID/semantic、platform temporal Oracle、≥10240-byte capacity preflight、variants、完整 e2e、Oracle repair evidence history 与测试临时产物清理全部通过 | Mocking；若证实契约缺陷则回退对应上游 owner |
 

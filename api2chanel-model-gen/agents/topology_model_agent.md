@@ -70,6 +70,7 @@ Matcher 只从全量资源图中寻找满足模板的闭合子图：
 - method、path、version/base URL；
 - 精确 headers/path/query/body 与 content type；
 - 成功状态码、真实 response nesting 和代码消费字段；
+- 每个 consumed field 显式声明 `in` 来源（`response`/`path`/`query`/`header`/`request`/`derived`）：只有 `in: response` 使用 `data.*` 响应体指针；`in: path` 使用 operation path 中的 `{placeholder}` 且响应体不得回显该字段；get-by-id 类操作若官方响应不回显路径参数 ID，必须记录为 `in: path` 并注明“响应体不回显”，禁止当作响应字段；
 - request/response/state 中每个时间字段的表示法、精确单位、时区和边界；跨单位数据流必须给出转换公式、舍入和溢出策略，成对时间字段必须给出规范化后的顺序不变量与拒绝语义；
 - consumed field 的 type/required/nullable；
 - write operation 的 machine-readable state effects；
@@ -162,6 +163,7 @@ Code Gen 必须仅凭 `communication_model.md` 与 `api_info.json` 重建通信�
 - 模型包含逐角色 `creation_owner` 和 bootstrap 顺序，且不存在同一角色的双边 create；
 - 单 Carrier `selected_safe_raw_payload_bytes >= 10240`，选择规则为通过硬门禁后最大化安全原始容量；secondary-only 容量证据只允许 `test_required_feasible` 并具有可执行真实平台 probe；
 - `selected_apis` 覆盖模型全部 operation keys；
+- 全部 `selected_apis.consumed_fields` 通过 `validate_consumed_fields.py`：每个字段有合法 `in` 来源，`data.*` 指针只允许 `in: response`，`{placeholder}` 只允许 `in: path`，implicit 标注与 `in: response` 不共存；
 - `temporal_contract` 为 `required` 或有理由的 `not_applicable`，并通过 `validate_temporal_contract.py`；其中 Oracle cases 映射到五个 canonical variants 中的真实 check；
 - 模型除认证细节外形成完整闭环；
 - 所有非认证 unknown 已进入 blocker 或可执行 test obligation；

@@ -120,6 +120,7 @@ python scripts/match_topology.py <run_dir>/api_match.json --list-candidates
 python scripts/match_topology.py <run_dir>/api_match.json --topology <capacity-selected-topology> --write
 python scripts/validate_api_match.py <run_dir>/api_match.json
 python scripts/validate_temporal_contract.py <run_dir>/api_info.json
+python scripts/validate_consumed_fields.py <run_dir>/api_info.json
 ```
 
 不得手改脚本结果。Matcher 必须枚举全部结构可行 topology 及其 payload-surface-distinct Carrier 字段组合，即使正文/media 组合是 metadata-only 组合的字段超集也不能裁掉；list 只需发现 stable ID 和 routing metadata，payload 可以经 bounded direct-get/download 从正文读取。只能从 `--list-candidates` 结果选择实际 topology/mapping，并按 `carrier-capacity-selection.md` 先淘汰安全原始容量小于 10240 字节的候选，再跨 topology 在其他硬条件相同的候选中选择容量最大的 binding；不得因结构匹配顺序、字段更少或 list 直接带 payload 而选择小字段。随后物化通用 Envelope、九类 durable state、完整生命周期、分页、容量、ACK、恢复和清理，并把使用的 API 收敛到 `api_info.json.selected_apis`。对每个物化 container/partition 还必须发布唯一 `creation_owner` 和有序 bootstrap；`listener_agent_direction_carrier` 固定为 Agent 创建 `agent_container` 与 `uplink_container`、Listener 验证 `clienthello` 后创建 `downlink_container`，禁止双方对同一角色执行 create-if-missing。
@@ -177,6 +178,7 @@ python scripts/validate_temporal_contract.py <run_dir>/api_info.json
 - `temporal_contract` 明确 request/response/state 时间字段的单位、转换公式、舍入/溢出策略、跨字段顺序关系和可执行 Oracle cases，且 `validate_temporal_contract.py` 退出码为 `0`；无时间字段时必须显式 `status=not_applicable` 并说明理由；
 - `carrier_contract.capacity_selection.minimum_safe_raw_bytes=10240`，选中候选达到该下限，并且在满足安全硬条件的候选中具有最大的已证明 `safe_raw_payload_bytes`；官方未给精确上限时保留下界证据，secondary-only 证据带真实平台验证义务；
 - 模型不要求 Code Gen 读取 `api_match.json`。
+- 每个 `selected_apis.<operation>.consumed_fields` 条目都显式声明 `in`（`response`/`path`/`query`/`header`/`request`/`derived`）；只有 `in: response` 的字段允许使用 `data.*` 响应体指针，`in: path` 必须使用 URL 模板占位符（如 `{chat_id}`）且存在于 operation path，`response_nesting` 标记为 implicit 的字段不得声明为 `in: response`；`validate_consumed_fields.py` 退出码为 `0`。
 
 ### Gate C：凭证与最终发布
 
@@ -184,10 +186,11 @@ python scripts/validate_temporal_contract.py <run_dir>/api_info.json
 - `auth_setup.md` 只描述人工取得/配置；
 - `api_info` 和 `communication_model` 包含完整程序化认证；
 - 最终发布前重新运行 `validate_api_match.py`、`validate_release_identity.py` 与 `validate_temporal_contract.py`，返回的 `validator_exit_code` 取三者中任一非零值（全部成功才为 `0`）；
+- 最终发布前还须运行 `validate_consumed_fields.py`，退出码非零即禁止发布；
 - hard audits 全部 matched，conditional unknown 有 bounded test obligation；
 - 最终 Validator 退出码为 0，四产物交叉一致。
 
-新 `api_match.json` 使用 schema `2.1`；`api_info.json` 使用 schema `1.4`。
+新 `api_match.json` 使用 schema `2.1`；`api_info.json` 使用 schema `1.5`。
 
 ## 核心可行性不变量
 

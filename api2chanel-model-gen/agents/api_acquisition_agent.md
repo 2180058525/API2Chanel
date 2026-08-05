@@ -106,6 +106,7 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
 - 所有日期/时间/持续时间字段的表示法、精确单位、时区、包含/排除边界、默认值以及 start/end 或 min/max 的平台拒绝条件；`timestamp` 不是合法的完整类型说明，必须写成例如 Unix epoch milliseconds、Unix epoch seconds 或 RFC3339 with offset；
 - required、conditional-required、writable、read-only、nullable；
 - 所有成功状态码、响应嵌套和后续可能消费的字段；
+- 对 stable ID、parent/scope 等关键字段明确记录“响应体是否回显”与“来自路径/查询/请求/派生”的事实；响应不回显的字段不得写入候选的响应字段清单，必须标注为路径参数或派生来源；
 - stable ID、parent、payload、routing、cursor 和 terminal 字段；
 - pagination、capacity、visibility-after-write、state effects；capacity 必须区分 exact limit 与 lower bound，记录证据等级和可执行 probe 义务；
 - 影响控制流的 401/403/404/409/429/5xx 等错误分类；

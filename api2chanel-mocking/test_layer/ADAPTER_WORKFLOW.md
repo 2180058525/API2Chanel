@@ -223,8 +223,11 @@ The runner rejects missing, extra or duplicate check IDs.
 
 - Validate required headers, content type, route/path fields, query names/types/bounds,
   request body shape, encodings and mutually exclusive parameters from the execution slice.
-- Build successful responses from `success.consumed_field_contracts`; do not add fields merely
-  because generated code expects them.
+- Build successful responses from `consumed_fields`: echo only entries whose `in` is
+  `response`; never echo `in: path`/`query`/`header`/`request`/`derived` fields in the body
+  (for example a get-by-id response omits the path-parameter ID), and do not add fields merely
+  because generated code expects them. Record an executable check that the consumer derives
+  non-response fields from the request path/query/context instead of the response body.
 - Apply declared `state_effects` before later reads.
 - Return declared `fatal`, `retryable` or `terminal_or_not_found` classes. Error-body detail is
   required only when the contract says the consumer reads it.

@@ -31,7 +31,7 @@
 | listener_name | `<api_info.listener_name>` | 规范值 |
 ```
 
-- 发布前必须同时运行 `validate_api_match.py` 与 `validate_release_identity.py`；任一退出码非零都不得发布。
+- 发布前必须同时运行 `validate_api_match.py`、`validate_release_identity.py`、`validate_temporal_contract.py` 与 `validate_consumed_fields.py`；任一退出码非零都不得发布。
 - 资源关系只允许 `contains`；`belongs_to`、Carrier、ACK、去重和 cleanup 都不是关系。
 - 不使用 `source_id` 或 `source_ids`。资料直接保存在 `api_info.json.analysis.sources`。
 - `api_info.json` 是受控的 living artifact：API Acquisition Agent 创建 evidence/catalog，Topology Model Agent 写 selected runtime slice，Credential Agent 写 auth、bootstrap 和最终 feasibility。
@@ -204,7 +204,7 @@ Matcher 在完整图上枚举角色和边，但只接受满足以下闭包的 Ca
 
 ```json
 {
-  "schema_version": "1.4",
+  "schema_version": "1.5",
   "platform": "example",
   "protocol": "example",
   "listener_name": "BeaconExample",
@@ -321,6 +321,7 @@ test obligation。
 
 - request 包含实际 headers、path/query 参数、content type 和 body；
 - success 包含全部成功状态码、真实 nesting、代码消费字段及其 type/required/nullable；
+- `consumed_fields` 中每个字段必须显式声明 `in` 来源：`response`（响应体字段，`path` 使用 `data.*` 指针）、`path`（URL 路径参数，`path` 使用 `{placeholder}` 且必须存在于 operation path，响应体不得回显）、`query`（查询参数）、`header`（响应头）、`request`（请求侧字段）、`derived`（本地派生）。禁止省略 `in`；禁止把 `in: path/query/header/request/derived` 的字段写成 `data.*` 响应体指针。官方 get-by-id 类接口若响应不回显路径参数 ID（如飞书 get-chat 不回显 `chat_id`），必须把该 ID 记为 `in: path` 并附注“响应体不回显”，不能按响应字段记录；
 - write operation 包含 `state_effects`；
 - pagination 明确 request mode、page size 合法范围、cursor、终止、page budget、checkpoint 和失效恢复；
 - capacity 包含原始限制、序列化/Base64 开销和安全 raw chunk 推导；
@@ -346,6 +347,10 @@ test obligation。
 
 发布前运行 `scripts/validate_temporal_contract.py <run_dir>/api_info.json`。Mock adapter 的
 `PLATFORM_CONTRACT.temporal_contract` 必须与该对象逐值相等，不能自行弱化。
+
+发布前同时运行 `scripts/validate_consumed_fields.py <run_dir>/api_info.json`。该校验器强制
+`consumed_fields` 的 `in` 来源与 `data.*`/`{placeholder}` 路径语义一致，禁止把路径参数或
+非响应字段记录为响应体字段，也禁止 `response_nesting` 标注 implicit 却声明 `in: response`。
 
 `analysis.resource_catalog_coverage` 记录本次遍历的 API 家族、版本、官方对象/endpoint 索引来源和被排除的非一等资源对象；完整资源清单本身只保存在 `api_match.json.resource_inventory`，不在这里复制一份。
 

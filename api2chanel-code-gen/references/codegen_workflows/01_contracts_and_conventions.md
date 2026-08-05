@@ -30,6 +30,7 @@ Codegen 只能消费第一阶段已发布的两个闭合下游契约。开始生
   `selected_apis` 自行重组通信协议。
 - 文档中每个 `api_info.json.selected_apis.<operation_key>` 引用必须存在；每个 selected API 必须有实现消费者。
 - `temporal_contract.status` 必须为 `required` 或有理由的 `not_applicable`；required 时每个字段、转换和关系都必须能定位到 Listener/Connector 的唯一实现。单位不明或转换缺失时阻断，禁止猜测。
+- 每个 `selected_apis.<operation>.consumed_fields` 条目必须带合法 `in` 来源（`response`/`path`/`query`/`header`/`request`/`derived`）：只有 `in: response` 的字段从响应体解析；`in: path` 的字段从 URL 路径模板占位符取得且响应体不得回显；`in: query/request/header` 从对应位置取得；`in: derived` 由本地派生。`data.*` 指针只允许出现在 `in: response`，`{placeholder}` 只允许出现在 `in: path`；任何缺失或矛盾（例如 get-by-id 响应不回显 ID 却声明 `in: response`）直接阻断并回退 Model-Gen，禁止从响应体猜测字段。
 - `communication_model.md` 必须使用简体中文；文件名、JSON/API/代码标识符和官方专有名词可以保留原文。
 - `api_info.json.credential_model` 与 `auth` 必须完整说明获得凭证后的使用：输入字段、
   token exchange/认证 operation、request injection、refresh、expiry/revocation
@@ -115,6 +116,7 @@ Codegen 只能消费第一阶段已发布的两个闭合下游契约。开始生
 - 🔴 **致命**：为新协议定义专用的 `ProfileXxx` 结构体，并在 `SetProfile` 中将 `void* profile` 强制转换到它 — 瞬间崩溃，无日志。
 - 🔴 **致命**：为新协议向 `AgentConfig.h` 添加 `#elif defined(BEACON_XXX)` — 这是不必要的胶水代码，违反了零胶水约定。
 - 🔴 **致命**：把 `SetProfile` 收到的 encrypted beat 当明文，读取 `beat[4:8]` 作为真实 `AgentID`。
+- 🔴 **致命**：把 `in: path` 的路径参数 ID（如 get-by-id 的 `chat_id`/`message_id`）当作响应体字段从 `data.*` 解析；get/detail 响应不回显路径 ID 时必须直接用已知路径值补齐对象身份。
 - 🔴 **致命**：对 hello/registration beat 再次 RC4 加密，导致 listener 解密后无法解析。
 - 🔴 **致命**：Listener 与 Connector 都能创建同一方向 container，导致最终一致性窗口生成两个同名不同 ID 的 uplink/downlink。
 - 在一个文件中使用平台品牌名，在另一个文件中使用标准化协议名。

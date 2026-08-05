@@ -155,9 +155,10 @@ operator fields
 
 ```powershell
 python scripts/validate_api_match.py <run_dir>/api_match.json
+python scripts/validate_consumed_fields.py <run_dir>/api_info.json
 ```
 
-只有 Matcher 成功、bootstrap closed、所有 hard audits matched、conditional audit 合法、四产物一致且 Validator 为 0 时，才能写 `feasible=true` 和合法 tier。
+只有 Matcher 成功、bootstrap closed、consumed-fields 校验通过、所有 hard audits matched、conditional audit 合法、四产物一致且 Validator 为 0 时，才能写 `feasible=true` 和合法 tier。
 
 ## 失败与回退
 

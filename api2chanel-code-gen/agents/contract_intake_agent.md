@@ -19,7 +19,7 @@
 
 1. 以 `api_info.platform/protocol/listener_name` 建立规范标识账本，并逐字核对模型首节三行标识表。禁止 `feishu_group_chat → feishugroupchat`、`google-drive → gdrive` 之类下游重命名；若发布值本身不合法，回退 Model-Gen，不能在 Code-Gen 修正。
 2. 从模型首个正式章节读取唯一已物化拓扑、实际资源树、role binding、parent/scope、ownership marker 和隔离方式。同时建立逐角色 creation-owner 表和 bootstrap 有向顺序；同一角色出现两个创建方、缺少创建方，或只有模糊的“双边 find-or-create”时立即回退 Model-Gen。
-3. 从 `selected_apis` 建立 operation 表：actor、method、path、参数、body、成功响应、consumed fields、分页、错误、限流、可见性与 state effects。
+3. 从 `selected_apis` 建立 operation 表：actor、method、path、参数、body、成功响应、consumed fields、分页、错误、限流、可见性与 state effects。对每个 consumed field 同时建立来源表：`in: response` 从响应体解析，`in: path` 从 URL 路径模板占位符取值（响应体不得回显），`in: query/request/header` 从对应请求/响应位置取得，`in: derived` 由本地派生；`data.*` 指针只允许 `in: response`，`{placeholder}` 只允许 `in: path`。
 4. 从 `temporal_contract` 建立时间字段表：平台原生表示/单位、持久单位、请求单位、确定性转换、舍入/溢出、默认边界和统一单位/时区后的关系；将每个 Oracle case 绑定到 variant/check。
 5. 建立字段映射：Envelope 字段到平台 writable/readable field 或 raw/media body 的双向路径、类型、编码和 nullable 规则；逐字提取 `capacity_selection.selected_payload_binding`，不得从候选中另选更易实现的小字段。
 6. 建立认证计划：operator fields、acquisition groups、token exchange/injection/refresh、runtime-derived IDs、持久状态和 terminal failure。
@@ -35,6 +35,7 @@
 - 物化资源缺少唯一创建方，或 `listener_agent_direction_carrier` 没有明确规定 Agent 创建 agent/uplink、Listener 创建 downlink；
 - 模型 operation key 在 `api_info.selected_apis` 中不存在；
 - request/response 字段、分页终止、容量、认证或 ACK 语义缺失；
+- 任何 consumed field 缺少合法 `in` 来源，或 `data.*` 指针与 `in: path/query/header/request/derived` 矛盾，或 `in: path` 的占位符不在 operation path 中；
 - `temporal_contract` 缺失、时间字段只写 `timestamp` 而没有精确单位、跨单位数据流没有转换，或成对时间字段没有顺序关系与反向区间 Oracle case；
 - `capacity_selection.minimum_safe_raw_bytes != 10240`、`selected_safe_raw_payload_bytes < 10240`、没有比较全部候选，或 selected binding 与模型字段/API operation 不一致；
 - 人工字段与 runtime-derived 字段冲突；

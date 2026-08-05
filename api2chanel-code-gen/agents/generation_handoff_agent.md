@@ -20,7 +20,7 @@
 2. operator fields、acquisition groups、aliases、runtime-derived IDs；
 3. token exchange/injection/refresh/revocation 与 secret hygiene；
 4. 实际拓扑资源、scope/parent、ownership、Agent/Direction 隔离；
-5. 所有 selected operation 的 method/path/params/body/response fields/errors；
+5. 所有 selected operation 的 method/path/params/body/response fields/errors；逐项核对 consumed field 的 `in` 来源：`in: response` 才出现在响应解析代码中，`in: path` 由 URL 路径取值且响应不回显时直接以路径 ID 补齐对象身份，不存在从 `data.*` 解析 `in: path` 字段的调用；
 6. create→direct-get→list visibility、完整分页和 checkpoint；
 7. `temporal_contract` 全字段覆盖：原生单位持久化、显式转换、舍入/溢出、统一时区与所有关系验证；逐项定位反向区间在 HTTP 前失败的源码证据；
 8. Envelope、正向候选分类、AgentID/Beat/crypto；

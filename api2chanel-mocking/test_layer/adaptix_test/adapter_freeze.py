@@ -254,8 +254,8 @@ def _load_api_info(run_dir: Path) -> tuple[Path, dict[str, Any]]:
         raise WorkspaceError(f"cannot read adapter audit contract {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise WorkspaceError(f"{path} must contain a JSON object")
-    if data.get("schema_version") != "1.4":
-        raise WorkspaceError(f"{path} must use API2Chanel api_info schema 1.4")
+    if data.get("schema_version") != "1.5":
+        raise WorkspaceError(f"{path} must use API2Chanel api_info schema 1.5")
     if not isinstance(data.get("protocol"), str) or not data["protocol"]:
         raise WorkspaceError(f"{path} must define a non-empty top-level protocol")
     validate_protocol(data["protocol"])

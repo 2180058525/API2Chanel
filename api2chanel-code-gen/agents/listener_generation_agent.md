@@ -30,7 +30,7 @@
 ## 必须逐项落地
 
 - API 请求只使用 `selected_apis`；
-- create/list/get 的响应嵌套与 consumed field 完全按契约；
+- create/list/get 的响应嵌套与 consumed field 完全按契约：只有 `in: response` 的字段从响应体解析，`in: path` 的字段从 URL 路径取值（响应不回显时直接使用路径 ID），`in: query/request/header/derived` 从对应位置或本地派生取得；`data.*` 指针只用于 `in: response`；
 - list/poll 遍历所有页，单页只在官方契约明确证明时允许；
 - 所有时间字段使用契约单位；转换明确处理舍入/溢出，start/end、min/max、created/expires 在发送前统一单位/时区并验证顺序；
 - 非候选普通对象缺少 Carrier 字段不会报协议错误或产生副作用；

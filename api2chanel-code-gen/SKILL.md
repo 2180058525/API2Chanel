@@ -164,6 +164,7 @@ Connector 必须：
 - topology 已物化且不是候选列表；
 - 每个物化 container/partition 的创建方唯一且时序闭合；四层拓扑必须明确 Agent→agent/uplink/clienthello、Listener→downlink/serverhello；
 - 所有被调用 operation 都有精确 request/response 和 consumed fields；
+- 每个 consumed field 都有合法 `in` 来源（`response`/`path`/`query`/`header`/`request`/`derived`）：只有 `in: response` 的字段从响应体解析，`in: path` 的字段从 URL 路径模板取值，`in: query/request/header` 从查询/请求/响应头取得，`in: derived` 由本地派生；`data.*` 指针只允许出现在 `in: response`，`{placeholder}` 只允许出现在 `in: path`，缺失或矛盾的来源直接回退 Model-Gen；
 - 认证、bootstrap、分页、容量、ACK、durable state、cleanup 和错误处理闭合；`capacity_selection` 包含唯一 selected binding、全部候选比较、证据与 `selected_safe_raw_payload_bytes >= 10240`；
 - 标识和文件名不含未解析占位符；
 - 不需要从禁止输入补任何信息。

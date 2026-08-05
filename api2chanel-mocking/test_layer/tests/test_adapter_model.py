@@ -973,7 +973,7 @@ class FreezeModelTests(unittest.TestCase):
         (run / "api_info.json").write_text(
             json.dumps(
                 {
-                    "schema_version": "1.4",
+                    "schema_version": "1.5",
                     "platform": "synthetic",
                     "protocol": "synthetic",
                     "listener_name": "BeaconSynthetic",

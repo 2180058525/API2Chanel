@@ -138,6 +138,7 @@ freeze 只记录 adapter、`api_info.json` 与 `communication_model.md` 的 hash
 - 所有 reachable selected operations 都有严格路由和 schema；
 - `temporal_contract` 通过确定性校验并与 `PLATFORM_CONTRACT` 完全一致；每个 Oracle case 的 variant/check 已声明，request trace 与平台 state 证明单位转换和顺序拒绝真实发生；
 - request/response 与状态变化来自第一阶段契约；
+- 成功响应体只回显 `in: response` 的 consumed fields；`in: path/query/header/request/derived` 字段一律不出现在响应体（例如 get-by-id 响应不含路径参数 ID），adapter 必须提供可执行 check 证明生成代码从路径/上下文取得这些字段而非等待响应回显；
 - 五个 variant 的适用性明确；
 - `faults` 与 `fault_plan` 精确对应，所有 protected bootstrap operation 未被 fault 命中，每个 fault 只在 exact operation 和 activation barrier 后生效；
 - adapter `PROTOCOL` 与 `api_info.protocol` 逐字相等且通过 canonical protocol validator；

@@ -4,7 +4,7 @@
 
 ## 1. 输入所有权
 
-- `api_info.json`：schema `1.4`，提供 `selected_apis`、认证、Carrier、状态、ACK、cleanup、durable 和 Mock 契约；
+- `api_info.json`：schema `1.5`，提供 `selected_apis`、认证、Carrier、状态、ACK、cleanup、durable 和 Mock 契约；
 - `communication_model.md`：提供已物化拓扑、完整生命周期和测试义务；
 - `test_adapter.py`、`adapter_freeze.json`：冻结外部判据；
 - `generated/**`：唯一允许修复的被测对象；
@@ -81,7 +81,7 @@ Connector 同时存在唯一 `ConnectorXxx.h` 与 `.cpp`。
 
 ## 6. API、bootstrap 与分页
 
-每个实际 HTTP 调用必须匹配 `selected_apis` 的 method/path/version、headers/query/body、成功 response nesting、consumed fields 和 control errors。
+每个实际 HTTP 调用必须匹配 `selected_apis` 的 method/path/version、headers/query/body、成功 response nesting、consumed fields 和 control errors。响应体只回显 `consumed_fields` 中 `in: response` 的字段；`in: path/query/header/request/derived` 字段不得出现在响应体，Mock 必须验证生成代码从 URL 路径/请求上下文取得这些字段（例如 get-by-id 响应不回显 `chat_id` 时，生成代码以路径 ID 完成身份校验）。
 
 对初始化 create/list/search 链验证：
 

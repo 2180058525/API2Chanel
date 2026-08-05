@@ -29,6 +29,7 @@
 - 为文档中标记为可重试的状态码实现重试/退避。
 - 为 create 后的 discovery visibility 实现独立 helper：direct get/read 验证成功后，按 `visibility_after_create` 契约执行有抖动的有界退避和完整分页 list/search。区分“对象不存在”“对象存在但索引未可见”“权限不足”“marker/ownership 冲突”；不得把索引暂未可见当成 create 失败，也不得在 visibility retry 中再次 POST create。
 - 向传输代码返回有用的对象 ID 和时间戳。
+- 严格按 consumed field 的 `in` 来源实现读取：`in: response` 才从响应体解析；`in: path` 的字段从 URL 路径模板取值并直接用作对象身份，绝不等待响应回显；get/detail 类接口响应不回显路径参数 ID 时（如 get-chat 不回显 `chat_id`），API client 必须用请求路径中的已知 ID 补齐返回的对象身份，使上层 direct-get 校验可完成，不得把空 ID 当作验证失败。
 - 时间值连同契约规定的原生表示/单位返回；checkpoint 保留原生单位，调用其他 API 时只通过 `temporal_contract.conversions` 显式转换。发送前验证全部 `relations`，反向/非法范围本地失败且不发 HTTP。
 - File/Object模型必须实现root resolve/verify、parent-scoped child-folder list/find/create、direction-folder message list/create/read/delete、Agent-folder递归cleanup或后代完整分页删除；不得只实现shared-root file list。
 - 必须使用 `capacity_selection.selected_payload_binding` 指定的真实承载 surface。list/search 可以只取得 stable ID 与 routing metadata，随后按 bounded direct-get/download 读取正文；不得因为列表 JSON 已包含一个小 property 就改用该字段承载 payload。
@@ -130,3 +131,4 @@ Drive 接受 `"root"` 作为 parent/file 请求值，而 `File.parents[]` 返回
 - 为了省去 discovery 实现而把可派生 token、tenant ID 或 container ID 改成必填配置。
 - 把请求别名当作响应 canonical ID 比较，导致 create 成功、direct-get 成功但资源
   验证失败，或重启后无法发现已有资源并重复创建。
+- 把 `in: path` 的路径参数 ID 当作响应体字段解析，导致 get-by-id 返回空身份、direct-get 校验永远失败（如飞书 get-chat 不回显 `chat_id` 的回归）。
