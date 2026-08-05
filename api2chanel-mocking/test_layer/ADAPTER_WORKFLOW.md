@@ -177,6 +177,17 @@ The runner rejects missing, extra or duplicate check IDs.
   applies a fault only when both its exact operation key and activation barrier match. A generic
   “if variant then return 404/429” branch before route selection is forbidden.
 
+### Scope enforcement
+
+- Mirror `api_info.auth.scopes`, `auth.scope_hierarchy` and `auth.scope_coverage` into
+  `PLATFORM_CONTRACT`. Compute `effective(granted)` by downward closure (a granted
+  superset covers its documented subsets).
+- Any request to a selected endpoint whose `required_scopes` do not intersect
+  `effective(granted)` must return HTTP 403 PERMISSION_DENIED with zero platform state
+  change — the same rule the real platform enforces.
+- Freeze must fail if `auth.scope_coverage.status != "covered"` or any selected
+  operation is uncovered: the Oracle must not silently implement a broken scope grant.
+
 ### Executable-evidence rules
 
 - Initialize every mutable state collection in `initial_platform_state()` and read it with

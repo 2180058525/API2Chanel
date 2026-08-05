@@ -18,7 +18,11 @@
 
 1. 列出全部 reachable operation keys，逐一建立 method/path/query/header/body validator。
 2. 建立唯一平台 state model：资源、parent/scope、canonical IDs、visibility delay、pagination/cursor、ownership、delete state、rate/error schedule，以及 `capacity_selection.selected_payload_binding` 的真实字段/body surface 与大小限制。
-3. 实现认证校验：只接受契约声明的注入位置和 token lifecycle，不泄露 secret。
+   同时把 `api_info.auth.scopes`、`auth.scope_hierarchy` 与 `auth.scope_coverage` 镜像到
+   `PLATFORM_CONTRACT`：对不在 `effective(auth.scopes)`（向下闭包）内的 endpoint 返回
+   403 PERMISSION_DENIED 且零状态变化，模拟真实平台 scope 规则。
+3. 实现认证校验：只接受契约声明的注入位置和 token lifecycle，不泄露 secret；token
+   scope 按层级闭包判定，越权端点 403 且零副作用。
 4. 实现精确成功/错误 response，包括嵌套、nullable、optional、所有代码会消费的字段。只把 `consumed_fields` 中 `in: response` 的字段放进响应体；`in: path/query/header/request/derived` 字段不得回显（如 get-by-id 响应不含路径参数 ID），并让 variant check 证明代码从路径/上下文取值。
 5. 建立五个 TEST_VARIANTS，并同时建立 `protected_bootstrap_operation_keys` 与逐 fault 的 `fault_plan`；variant 只修改初始状态与 fault schedule，不修改路由/schema。认证/token/bootstrap 操作不得被五类 canonical variant 注入故障，fault 只能在 exact operation 与 activation barrier 同时满足后生效。
 6. 将 `api_info.temporal_contract` 原样放入 `PLATFORM_CONTRACT.temporal_contract`。Mock 路由按精确单位/格式解析 request，按契约单位生成 response，执行 conversion 后的关系比较；反向范围、错误单位、非法 offset/格式必须返回契约错误且不改变平台 state。把每个 `oracle_cases[]` 的 check 加入指定 canonical variant，并从 request trace/state transition 计算结果。
@@ -57,6 +61,7 @@ Evaluator 必须读取 `runtime["task_codec_ok"]` 或
 - 在识别 exact operation 或越过 `authentication`/`registration`/`first_success:<op>` barrier 前，根据 variant 全局返回 404/429；
 - 只模拟 happy path 或只覆盖一个任务；
 - 从两个允许输入之外补造 API/auth facts。
+- 忽略 `auth.scope_hierarchy`/`scope_coverage` 或允许越权端点成功（真实平台会 403）。
 - 把规范 runtime evidence 假定为 `runtime.evidence.*` 或 `listener_result.*`。
 
 ## 交接

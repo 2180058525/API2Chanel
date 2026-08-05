@@ -108,6 +108,9 @@ Model Gen 在同一上下文中串行加载 API Acquisition、Resource Graph、T
 - `api_info.carrier_contract.capacity_selection` 证明已跨全部结构可行 topology 比较候选，`minimum_safe_raw_bytes=10240`、selected safe 不低于 10240 且为通过硬门禁候选中的最大值；secondary-only evidence 只能对应 `test_required_feasible` 和有界 probe obligation；
 - `api_info.temporal_contract` 显式声明全部平台时间字段的表示法、单位、时区、转换、顺序关系和 Oracle cases，或以非空理由声明 `not_applicable`；Model Gen 已运行 `validate_temporal_contract.py` 且退出码为 `0`；
 - `api_info.selected_apis.consumed_fields` 全部显式声明合法 `in` 来源（`response`/`path`/`query`/`header`/`request`/`derived`）；只有 `in: response` 使用 `data.*` 响应体指针，`in: path` 使用 operation path 中的 `{placeholder}`，`response_nesting` 标注 implicit 的字段不得声明 `in: response`；Model Gen 已运行 `validate_consumed_fields.py` 且退出码为 `0`；
+- 每个 `selected_apis.<operation>` 的 `required_scopes` 非空且被 `effective(auth.scopes)`
+  覆盖（`auth.scope_hierarchy` 向下闭包）；`auth.scope_coverage.status=covered` 且
+  `uncovered_operations=[]`；Model Gen 已运行 `validate_scope_coverage.py` 且退出码为 `0`；
 - `feasibility_tier` 是 `proven_feasible` 或 `test_required_feasible`；
 - Model Gen 的最终 validator 退出码为 `0`。
 - Model Gen 已实际运行 topology validator 和 `validate_release_identity.py`；`api_info`、`api_match` 与模型首节中的 platform，以及 `api_info` 与模型中的 protocol/listener_name 均逐字一致。

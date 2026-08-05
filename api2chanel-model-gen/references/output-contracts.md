@@ -250,6 +250,8 @@ Matcher 在完整图上枚举角色和边，但只接受满足以下闭包的 Ca
     "required_fields": [],
     "runtime_derived_fields": [],
     "scopes": [],
+    "scope_hierarchy": [],
+    "scope_coverage": {},
     "token_request": {},
     "refresh_request": {},
     "credential_use_contract": {}
@@ -310,6 +312,18 @@ Matcher 在完整图上枚举角色和边，但只接受满足以下闭包的 Ca
 
 `analysis.authentication_primitives` 只记录官网暴露的 security scheme、client/credential 类型候选、authorization/token/refresh/revoke/introspect endpoint、scopes 和 request injection 位置；人工字段方案由 Phase 4 决定。
 
+#### Scope 事实（Phase 1 必须采集）
+
+每个候选 operation 的详细契约必须记录 `required_scopes`：官方文档的 OR 语义授权列表
+（“at least one of the following scopes”），每项带直接证据 URL。不允许只写描述性
+权限说明或留空；未知必须显式记为 blocker，不得猜测。
+
+`analysis.authentication_primitives` 同时记录平台 scope 覆盖层级：
+`scope_hierarchy` 边表，每条边为 `{ "superset": "<高级 scope>", "subset": "<低级 scope>",
+"evidence_url": "<官方矩阵/方法页 URL>" }`，含义是“授予 superset 即可覆盖 subset”。
+只允许登记官方文档把两个 scope 列为同一方法可用授权集合的覆盖边；未登记的关系
+一律视为不覆盖（fail-closed）。层级必须无环。
+
 ### 3.2 Phase 3 selected execution slice
 
 每个 selected operation 保留 method、path、request、success consumed fields、state
@@ -320,6 +334,9 @@ test obligation。
 每个 `selected_apis.<operation_key>` 必须完整到 Code Gen 无需读取官网或 `analysis.candidate_operation_contracts`：
 
 - request 包含实际 headers、path/query 参数、content type 和 body；
+- `required_scopes` 必须是非空数组：该 endpoint 官方 OR 语义授权 scope 列表
+  （`["<scope>", ...]` 或 `[{"scope": "...", "evidence_url": "..."}, ...]`）。
+  禁止空数组、禁止把“平台权限说明”当 scope 字符串；
 - success 包含全部成功状态码、真实 nesting、代码消费字段及其 type/required/nullable；
 - `consumed_fields` 中每个字段必须显式声明 `in` 来源：`response`（响应体字段，`path` 使用 `data.*` 指针）、`path`（URL 路径参数，`path` 使用 `{placeholder}` 且必须存在于 operation path，响应体不得回显）、`query`（查询参数）、`header`（响应头）、`request`（请求侧字段）、`derived`（本地派生）。禁止省略 `in`；禁止把 `in: path/query/header/request/derived` 的字段写成 `data.*` 响应体指针。官方 get-by-id 类接口若响应不回显路径参数 ID（如飞书 get-chat 不回显 `chat_id`），必须把该 ID 记为 `in: path` 并附注“响应体不回显”，不能按响应字段记录；
 - write operation 包含 `state_effects`；
@@ -352,6 +369,16 @@ test obligation。
 `consumed_fields` 的 `in` 来源与 `data.*`/`{placeholder}` 路径语义一致，禁止把路径参数或
 非响应字段记录为响应体字段，也禁止 `response_nesting` 标注 implicit 却声明 `in: response`。
 
+发布前同时运行 `scripts/validate_scope_coverage.py <run_dir>/api_info.json`。该校验器强制：
+
+- 每个 `selected_apis` operation 的 `required_scopes` 非空；
+- `auth.scopes` 非空且为最终授予/申请集合；
+- `auth.scope_hierarchy` 无环、证据完整；
+- `effective(auth.scopes)`（在层级上做向下闭包：授予高级 scope 自动覆盖其全部
+  已登记 subset）与每个所选 operation 的 `required_scopes` 交集非空。
+
+任何未覆盖 operation 都会使该命令退出码非零，禁止发布。
+
 `analysis.resource_catalog_coverage` 记录本次遍历的 API 家族、版本、官方对象/endpoint 索引来源和被排除的非一等资源对象；完整资源清单本身只保存在 `api_match.json.resource_inventory`，不在这里复制一份。
 
 ACK、durable dedupe 与 cleanup 在本文件分别使用 `ack_contract`、
@@ -360,6 +387,23 @@ ACK、durable dedupe 与 cleanup 在本文件分别使用 `ack_contract`、
 ### 3.3 Phase 4 credential contract
 
 `credential_model` 必须记录 credential set count、精确类型、operator-supplied fields、input count、acquisition action count、同次取得字段 groups、runtime-derived fields，以及 Listener/Agent 的认证请求。Credential set count 只允许 `0` 或 `1`。
+
+`auth.scopes` 是**最终所需 scope 集合**：Phase 4 在 Phase 1 采集的 `required_scopes`
+与 `scope_hierarchy` 基础上，选择能通过向下闭包覆盖全部所选 operation 的最小授予集，
+并写入 `auth.scopes`（如谷歌日历场景只需完整 `calendar` 一个 scope）。`auth_setup.md`
+授权 URL 的 `scope=` 参数、运行时 token 校验与代码必须全部从 `auth.scopes` 派生。
+
+`auth.scope_coverage` 必须显式记录：
+
+- `granted_scopes`：等于 `auth.scopes`；
+- `effective_scopes`：向下闭包结果；
+- `status`：`covered`（全部 operation 覆盖）或 `uncovered`；
+- `uncovered_operations`：未覆盖的 operation 及各自 required/effective scopes；
+- 每个所选 operation 与判定依据。
+
+`auth.scope_hierarchy` 保存 Phase 1 采集并经 Phase 4 复核的覆盖边；运行时 token
+校验必须使用闭包语义（token 实际 scope 的 effective 集合覆盖所选 operation），
+不得做逐字精确匹配。
 
 `auth.credential_use_contract` 必须覆盖：
 
@@ -370,6 +414,10 @@ ACK、durable dedupe 与 cleanup 在本文件分别使用 `ack_contract`、
 - expiry、revocation、401/403 observation；
 - retry budget 与 terminal failure；
 - Listener 与 Agent 使用同一 credential set 的路径。
+
+`credential_use_contract.response_validation` 中的 scope 校验必须写“token 返回 scope
+的 effective 集合（按 `auth.scope_hierarchy` 向下闭包）覆盖全部 selected operations”，
+不得写“必须精确包含字符串 X”。
 
 可从凭证和官方 API 派生的 token、identity、tenant/workspace/root/container ID 不得出现在人工 required fields。`analysis.bootstrap_reachability` 必须从人工字段证明 authentication、root resolution 和首次 Carrier write/read 的全部必需参数可达。
 

@@ -33,3 +33,5 @@ runs/
 *.dll
 *.exe
 *.d
+
+.pipeline_tasks

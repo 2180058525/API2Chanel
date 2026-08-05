@@ -20,6 +20,11 @@
 - 根据 `api_info.json.credential_model`、`auth.credential_use_contract` 和 selected API
   contracts 实现凭证取得后的认证、token 注入、刷新与失败恢复；不得读取
   `auth_setup.md`。
+- token scope 校验使用闭包语义：以 token 实际返回的 scope 为 `S`，按
+  `auth.scope_hierarchy` 计算 `effective(S)`（高级 scope 覆盖已登记的低级 subset），
+  要求 `effective(S)` 覆盖全部 selected operations 的 `required_scopes`；禁止逐字
+  精确匹配。首次 refresh 后、每次 refresh 后与 403 观察后都做覆盖预检，未覆盖时
+  快速失败并提示重新授权，不得进入重试循环。
 - 为 `credential_model.runtime_derived_fields` 实现 credential introspection、self/default/primary、list/search、create 与 verify 包装器，并返回解析出的 token、identity 和资源 ID。
 - 使用统一 `pagination` 契约构造请求并尊重包含/排除边界；`request_mode=explicit` 时原样使用 `chosen_page_size`，`request_mode=omit` 时省略该参数。`page_size`/`limit`/批大小不得低于官方最小值或高于最大值，即使调用方只需要一个结果。
 - 为所有可能超过单页的 list/search/poll 实现完整分页和游标循环，直到 next token 为空、`has_more=false`、offset 到达总数或契约定义的等效终止条件。

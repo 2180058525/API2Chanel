@@ -62,6 +62,14 @@ endpoint 接受的完整认证请求。证明 token provenance、签发 client�
 和目标 API scope 相容。任何 client 类型、条件字段、token 来源或 refresh 链路未知，
 `authentication_closure` 必须为 `unknown` 或 `unmatched`。
 
+**scope 覆盖是 `authentication_closure` 的强制检查项**：对每个
+`selected_apis` operation，其 `required_scopes`（官方 OR 语义列表 + 证据 URL）必须
+与 `effective(auth.scopes)` 有交集。`effective(auth.scopes)` 是 `auth.scopes` 按
+`auth.scope_hierarchy`（superset ⊒ subset，官方证据、无环）做向下闭包的结果；高级
+scope 自动覆盖其已登记的低级 scope，未登记关系不得假设覆盖。任何 operation 未覆盖，
+`authentication_closure` 必须为 `unmatched`。`validate_scope_coverage.py` 退出码
+非零即禁止发布。
+
 `api_info.json.credential_model` 必须记录：
 
 - `credential_set_count`，仅允许 `0` 或 `1`；
@@ -88,6 +96,10 @@ endpoint 接受的完整认证请求。证明 token provenance、签发 client�
 - 所有成功状态码、真实 response nesting 和后续代码消费字段；
 - 影响控制流的平台错误、429/5xx retry 语义；
 - 权限、scope、资源归属和 plain HTTP 可实现性。
+
+其中权限/scope 项必须以该 operation 官方文档的授权矩阵为准记录 `required_scopes`，
+并确认其被 `effective(auth.scopes)` 覆盖；与 `auth.scopes` 冲突时
+`api_contract_closure` 不得为 `matched`。
 
 分别建模 `write_accepted` 和 `discovery_visible`。对
 `create → list/search/discovery → get/verify` 链记录：

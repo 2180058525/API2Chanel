@@ -329,10 +329,13 @@ void XxxLog(const CHAR* level, const CHAR* format, ...)
 1. 使用正确 acquisition group 字段构造 token/signature/API-key 请求；
 2. 按契约注入 header/query/body，不混用位置；
 3. 解析 token、token type、expiry 和必需 identity；
-4. 在本地保存绝对或单调 expiry，提前有界刷新；
-5. API 返回契约指定的 401/403 时强制刷新并仅重放一次可安全重放的请求；
-6. 429/5xx 使用 operation 的 retry budget；不把永久权限错误当成刷新循环；
-7. 不记录 credential/token。
+4. 按 `auth.scope_hierarchy` 对 token 返回的 scope 做向下闭包，校验覆盖
+   `selected_apis` 全部操作（每个操作的 `required_scopes` 任一命中即可）；未覆盖按
+   terminal 权限错误处理，不得进入刷新重试循环；
+5. 在本地保存绝对或单调 expiry，提前有界刷新；
+6. API 返回契约指定的 401/403 时强制刷新并仅重放一次可安全重放的请求；
+7. 429/5xx 使用 operation 的 retry budget；不把永久权限错误当成刷新循环；
+8. 不记录 credential/token。
 
 ### HTTP 与 selected API wrapper
 

@@ -71,11 +71,15 @@ Matcher 从全量图中推导可建立拓扑的闭合子图，不得删除未使
 - token exchange、request injection、refresh、expiry/revocation 和 Listener/Agent 使用契约；
 - 只含通信状态机实际使用 operation 的 consumer-driven execution slice；
 - 每个 operation 的 request、success response、consumed fields、state effects、pagination、capacity 和控制流错误分类；`consumed_fields` 的每个字段必须显式声明 `in` 来源（`response`/`path`/`query`/`header`/`request`/`derived`），只有 `in: response` 允许 `data.*` 响应体指针，`in: path` 必须使用 operation path 中的 `{placeholder}` 且响应体不回显；
+- 每个 `selected_apis.<operation>` 的非空 `required_scopes`（官方 OR 语义列表 + 证据 URL）；
 - Carrier 字段绑定、候选/非候选两阶段分类；
 - `carrier_contract.capacity_selection`：全部 topology/binding 容量候选、证据/下界、`minimum_safe_raw_bytes=10240`、唯一 selected binding、通过安全硬门禁后最大的 `selected_safe_raw_payload_bytes`；
 - 九类 durable state contract；
 - API-shaped mock state、副作用、分页场景和所有 `test_required` test obligations。
 - `temporal_contract`：每个时间字段的表示法/精确单位/时区/来源、跨单位转换、舍入/溢出、start/end 或 min/max 关系，以及 unit-conversion/valid-boundary/reversed-range Oracle cases；无时间字段时显式 not_applicable。
+- `auth.scopes`（最终所需授予集，非空）、`auth.scope_hierarchy`（官方证据、无环）、
+  `auth.scope_coverage`（granted/effective scopes、status=covered、uncovered_operations=[]）；
+  `validate_scope_coverage.py` 退出码为 `0`。
 - API 发现、官方来源、bootstrap proof 与最终 feasibility/strict audits。
 
 Model Gen 内部由 API Acquisition 创建该文件，Topology Model 写 selected runtime slice，Credential Analysis 写 auth、bootstrap 和最终 feasibility；这些是同一共享上下文中的受控更新，不是跨阶段新增交接文件。
@@ -156,7 +160,7 @@ Mocking 可以修改第二阶段生成代码；仅 Oracle Evidence Repair 可按
 
 | 门禁 | 通过条件 | 失败 owner |
 |---|---|---|
-| Gate M | 四文件存在，`api_match.topology_match.topology` 非空、拓扑 validator=0、release identity validator=0、temporal contract validator=0、consumed-fields validator=0、`api_info.feasibility.feasible=true` 且 tier 合法；selected Carrier safe raw ≥10240 且为全局硬门禁后最大容量 | Model Gen |
+| Gate M | 四文件存在，`api_match.topology_match.topology` 非空、拓扑 validator=0、release identity validator=0、temporal contract validator=0、consumed-fields validator=0、scope coverage validator=0（每个 `selected_apis` operation 的 `required_scopes` 非空且被 `effective(auth.scopes)` 覆盖）、`api_info.feasibility.feasible=true` 且 tier 合法；selected Carrier safe raw ≥10240 且为全局硬门禁后最大容量 | Model Gen |
 | Gate C | Listener 目录与两个 Connector 文件存在，Code Gen 返回 pass | Code Gen |
 | Gate T | freeze、编译、AgentID/semantic、platform temporal Oracle、≥10240-byte capacity preflight、variants、完整 e2e、Oracle repair evidence history 与测试临时产物清理全部通过 | Mocking；若证实契约缺陷则回退对应上游 owner |
 

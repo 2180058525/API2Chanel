@@ -77,6 +77,9 @@ Connector 同时存在唯一 `ConnectorXxx.h` 与 `.cpp`。
 - Listener Start 与 Connector 首次使用能在缺省派生字段时执行 discovery、确定性选择、验证和缓存；
 - 零/一/多候选、权限失败、缓存失效、刷新、重启分别处理；
 - Listener 与 Connector 只使用零个或一个相同 credential set；
+- token scope 按 `auth.scope_hierarchy` 做向下闭包，`effective(token.scope)` 必须覆盖
+  `selected_apis` 全部操作的 `required_scopes`；Mock 对越权 endpoint 返回 403 且零状态
+  变化，不得放行真实平台会拒绝的 scope 组合；
 - secret/token 不硬编码、不写默认配置、不打印完整值。
 
 ## 6. API、bootstrap 与分页

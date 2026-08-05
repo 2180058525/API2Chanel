@@ -36,6 +36,14 @@
 - 必需与条件必需字段、redirect URI、PKCE/client secret 等省略条件；
 - scopes/capabilities 和 Listener/Agent 是否都能使用。
 
+**scope 选择与收敛（本流程的强制输出）**：在 Phase 1 已采集的每个所选 operation
+`required_scopes` 与 `analysis.authentication_primitives.scope_hierarchy` 基础上，
+计算 `effective(S) = S ∪ {S 中 scope 的所有已登记 subset}`（向下闭包），选择能覆盖
+全部 `selected_apis` 的最小授予集，并把它写成 `auth.scopes`（最终所需 scope 集合）。
+后续所有权限申请都以此为准：`auth_setup.md` 授权 URL 的 `scope=` 参数、运行时 token
+校验、Listener/Agent 请求注入全部从 `auth.scopes` 派生。选择更大 scope 时必须在
+`auth.scope_coverage` 记录理由，但不允许选择无法覆盖任一所选 operation 的 scope。
+
 只允许零个或一个 credential set。Listener 与 Agent 不得要求独立、per-agent 或互不兼容的凭证。若平台 primitive 无法满足此约束，记录 hard blocker。
 
 ## 2. 区分人工字段与运行时派生字段
@@ -77,6 +85,11 @@
 - retry budget、backoff 和 terminal failure；
 - Listener 和 Agent 各自使用同一 credential set 的路径。
 
+其中 token response 的 scope 校验必须使用闭包语义：以 token 实际返回的 scope 为
+`S`，按 `auth.scope_hierarchy` 计算 `effective(S)`，要求 `effective(S)` 覆盖全部
+selected operations。禁止逐字精确匹配（完整 scope 天然覆盖其低级 scope）。403 观察
+后若 `effective(S)` 已不覆盖所选操作，必须归类为 terminal 并提示重新授权。
+
 若平台无需 token exchange，也要显式记录 direct credential injection，而不是留下空白让 Code Gen 推断。
 
 ## 5. 证明 bootstrap 可达性
@@ -111,6 +124,10 @@
 12. refresh、过期、撤销、轮换；
 13. 常见 401/403/redirect/scope/tenant 错误和排查；
 14. secret storage、日志脱敏和泄漏处置。
+
+其中第 5/6 步的授权 `scope=` 参数必须逐字等于 `auth.scopes` 的并集（空格分隔、
+URL 编码）。不得在 `auth_setup.md` 写与 `auth.scopes` 不一致的 scope；这是最终所需
+scope 的唯一 operator 侧入口。
 
 点击步骤必须有官方依据。若官方只说明概念流程而未固定当前 UI 标签，明确写“官方资料未固定当前 UI 标签”，不得编造菜单名。
 
@@ -156,9 +173,15 @@ operator fields
 ```powershell
 python scripts/validate_api_match.py <run_dir>/api_match.json
 python scripts/validate_consumed_fields.py <run_dir>/api_info.json
+python scripts/validate_scope_coverage.py <run_dir>/api_info.json
 ```
 
-只有 Matcher 成功、bootstrap closed、consumed-fields 校验通过、所有 hard audits matched、conditional audit 合法、四产物一致且 Validator 为 0 时，才能写 `feasible=true` 和合法 tier。
+只有 Matcher 成功、bootstrap closed、consumed-fields 校验通过、scope coverage 校验
+通过（全部 selected operations 被 `effective(auth.scopes)` 覆盖）、所有 hard audits
+matched、conditional audit 合法、四产物一致且 Validator 为 0 时，才能写
+`feasible=true` 和合法 tier。`auth.scope_coverage.status` 必须是 `covered` 且
+`uncovered_operations=[]`；任一未覆盖 operation 都属于 `authentication_closure`
+hard blocker。
 
 ## 失败与回退
 
