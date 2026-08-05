@@ -1,0 +1,4 @@
+interface:
+  display_name: "API2Channel-Model-Gen"
+  short_description: "以Guru优先和官网复核的四流程指导生成完整API通信模型"
+  default_prompt: "Use $api2channel-model-gen to acquire and verify platform APIs, build the complete resource graph, infer and materialize a topology, and close credential setup plus runtime authentication in one shared context."

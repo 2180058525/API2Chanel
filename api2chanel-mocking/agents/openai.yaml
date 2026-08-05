@@ -1,4 +1,0 @@
-interface:
-  display_name: "API2Chanel-Mocking"
-  short_description: "Freeze, evidence-repair, compile, test, clean, and report"
-  default_prompt: "Use $api2chanel-mocking with communication_model.md and api_info.json to freeze or evidence-repair the Oracle, compile and mock-test the generated channel, clean test artifacts, and report results."

@@ -21,7 +21,7 @@ venv/
 Thumbs.db
 
 # Generated mock/build workspace
-api2chanel-mocking/test_layer/work/
+api2channel-mocking/test_layer/work/
 
 # Pipeline run outputs
 runs/

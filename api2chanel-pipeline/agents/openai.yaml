@@ -1,4 +1,0 @@
-interface:
-  display_name: "API2Chanel-Pipeline"
-  short_description: "编排平台API建模、代码生成与隔离Mock验证的三阶段完整流水线"
-  default_prompt: "Use $api2chanel-pipeline to run the API-to-channel pipeline for a platform."
