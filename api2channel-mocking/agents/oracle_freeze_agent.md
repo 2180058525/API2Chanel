@@ -13,7 +13,7 @@
 4. 检查五个 variants 的规则不变性、适用性和 fault schedule；逐项验证 `faults ↔ fault_plan` 一一对应、operation key 可达、protected bootstrap operation 未被命中、activation barrier 明确，并证明每个 applicable variant 在首个 fault 前可完成认证基线。
 5. 检查每个 obligation 的 driver 与 observation 确实经过被测代码路径；拒绝 adapter 自证明。
 6. 检查混合列表、纯噪声 continuation、canonical ID 和 universal multipart 覆盖。
-7. 对四层拓扑检查 `resource_discovery` 的方向容器单写者证据：延迟 uplink 可见时无补建、clienthello 前无 downlink、验证后恰好一个 downlink，且 evaluator 读取真实 create/state-transition 记录而非常量。
+7. 对四层拓扑检查 `resource_discovery` 的方向容器单写者证据：延迟 uplink 可见时无补建、有效 poll 前无 downlink、验证后恰好一个 downlink，且 evaluator 读取真实 create/state-transition 记录而非常量。
 8. 用与 E2E `evaluate_variant` 调用同形的顶层 runtime fixture 动态执行全部 evaluator；
    fixture 直接含 `task_codec_ok`、`steady_state_ok`、`lifecycle_evidence`、
    `multipart_driver` 与 runtime-driver aliases，并毒化 `runtime.evidence` 及

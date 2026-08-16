@@ -65,6 +65,7 @@ BOOL ConnectorXxx::SetProfile(void* profile, BYTE* beat, ULONG beatSize)
 - 将所需字符串复制到 connector 拥有的内存中（func->LocalAlloc）。
 - 如果需要握手，将 `beat` 逐字节复制到 connector 拥有的内存中。`beat` 已经由 agent core 使用 listener `encrypt_key` 加密，connector 不得修改、不得 RC4 加密/解密、不得从 `beat[4:8]` 派生真实 `AgentID`。
 - `Connector::SetAgent(g_Agent)` 会在 `SetProfile` 前执行。新 connector 必须通过 `this->agent->info->agent_id` 读取真实 AgentID，并格式化为 8 位十六进制用于第三方元数据/对象名/路径。
+- `TransportProfile.Watermark` 不会注入 `ProfileGeneric.data`。框架在公共打包序列中传递它，并在 Agent 端解包为 `this->agent->config->listener_type`；Connector 必须检查 `this->agent->config`，将该值格式化为 8 位小写十六进制 `listener_id`，用于所有资源范围、Envelope 与 cleanup filter。
 - 为轮询间隔、超时和最大消息大小应用默认值。
 - 解析并验证全部 `credential_model.operator_supplied_fields`、不可派生 selector 和通用运行参数；`operator_acquisition_groups` 中共同取得的必需成员必须全部复制、使用并在关闭时释放，不得因 profile 缺少 `runtime_derived_fields` 而失败。
 - 在首次通道操作前，按 `runtime_derived_fields[].agent_resolution` 使用同一根凭证自动换取 token 并解析 calendar/folder/container/tenant 等值，或消费框架明确支持的 listener 运行时注入值。

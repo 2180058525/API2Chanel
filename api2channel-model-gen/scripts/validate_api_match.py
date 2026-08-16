@@ -9,16 +9,33 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from match_topology import match as recompute_topology_match
+from match_topology import build_candidate_document, match as recompute_topology_match
+from select_channel import normalize_profile, select
 
 
-SCHEMA_VERSION = "2.1"
+SCHEMA_VERSION = "3.1"
 TOP_LEVEL_FIELDS = {
     "schema_version",
     "platform",
+    "protocol",
+    "listener_name",
+    "api_version",
+    "base_urls",
+    "analysis",
     "resource_inventory",
     "relations",
+    "assessment",
     "topology_match",
+}
+ASSESSMENT_FIELDS = {
+    "evaluation_profile",
+    "capability_fact_catalog",
+    "candidate_fact_refs",
+    "candidate_selection",
+    "selected_candidate_id",
+    "selected_topology",
+    "strict_audits",
+    "discrepancies",
 }
 RESOURCE_FIELDS = {
     "resource",
@@ -29,6 +46,7 @@ RESOURCE_FIELDS = {
     "carrier_fields",
 }
 CARRIER_FIELD_FIELDS = {
+    "binding_id",
     "path",
     "logical_fields",
     "write_operations",
@@ -37,6 +55,7 @@ CARRIER_FIELD_FIELDS = {
 RELATION_FIELDS = {"from", "to", "type", "operation_keys", "capabilities"}
 MATCH_FIELDS = {
     "topology",
+    "selected_candidate_id",
     "candidate_mappings",
     "blockers",
     "generated_by",
@@ -44,6 +63,12 @@ MATCH_FIELDS = {
 ROLE_TRAITS = {"scope", "container", "carrier"}
 CONTAINS_CAPABILITIES = {"create_child", "list_children", "direct_get"}
 OPERATION_GROUPS = {"create", "list", "get"}
+CONDITIONAL_TEST_AUDITS = {
+    "visibility_consistency",
+    "pagination_contract",
+    "listener_restart_recovery",
+    "capacity_continuity",
+}
 
 
 def load_object(path: Path) -> dict[str, Any]:
@@ -166,6 +191,9 @@ def validate_resource(
             continue
         exact_fields(field, CARRIER_FIELD_FIELDS, field_label, errors)
         path = field.get("path")
+        binding_id = field.get("binding_id")
+        if not nonempty_string(binding_id):
+            errors.append(f"{field_label}.binding_id must be a non-empty string")
         if not nonempty_string(path):
             errors.append(f"{field_label}.path must be a non-empty string")
         elif path in paths:
@@ -212,6 +240,116 @@ def validate(data: dict[str, Any], templates: dict[str, Any]) -> list[str]:
         errors.append(f"schema_version must be {SCHEMA_VERSION}")
     if not nonempty_string(data.get("platform")):
         errors.append("platform must be a non-empty string")
+    for field in ("protocol", "listener_name", "api_version"):
+        if not nonempty_string(data.get(field)):
+            errors.append(f"{field} must be a non-empty string")
+    if not isinstance(data.get("base_urls"), list) or not all(
+        nonempty_string(item) for item in data.get("base_urls", [])
+    ):
+        errors.append("base_urls must be a string array")
+    if not isinstance(data.get("analysis"), dict):
+        errors.append("analysis must be an object")
+
+    assessment = data.get("assessment")
+    if not isinstance(assessment, dict):
+        errors.append("assessment must be an object")
+        assessment = {}
+    else:
+        exact_fields(assessment, ASSESSMENT_FIELDS, "assessment", errors)
+        missing = ASSESSMENT_FIELDS - set(assessment)
+        if missing:
+            errors.append(
+                "assessment missing fields: " + ", ".join(sorted(missing))
+            )
+    if not isinstance(assessment.get("evaluation_profile"), dict):
+        errors.append("assessment.evaluation_profile must be an object")
+    fact_catalog = assessment.get("capability_fact_catalog")
+    if not isinstance(fact_catalog, dict):
+        errors.append("assessment.capability_fact_catalog must be an object")
+        fact_catalog = {}
+    else:
+        canonical_facts: dict[str, str] = {}
+        for fact_id, fact in fact_catalog.items():
+            label = f"assessment.capability_fact_catalog.{fact_id}"
+            if not nonempty_string(fact_id) or not isinstance(fact, dict):
+                errors.append(f"{label} must be an object with a non-empty ID")
+                continue
+            exact_fields(fact, {"capability", "value"}, label, errors)
+            if fact.get("capability") not in {
+                "Auth", "Read", "Write", "Address", "Persist",
+                "Enumerate", "Capacity", "Rate",
+            }:
+                errors.append(f"{label}.capability is invalid")
+            if not isinstance(fact.get("value"), dict):
+                errors.append(f"{label}.value must be an object")
+            else:
+                canonical = json.dumps(
+                    {"capability": fact.get("capability"), "value": fact["value"]},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+                prior = canonical_facts.get(canonical)
+                if prior is not None:
+                    errors.append(
+                        f"{label} duplicates capability fact {prior}; reuse its fact ID"
+                    )
+                else:
+                    canonical_facts[canonical] = fact_id
+    candidate_refs = assessment.get("candidate_fact_refs")
+    if not isinstance(candidate_refs, dict):
+        errors.append("assessment.candidate_fact_refs must be an object")
+        candidate_refs = {}
+    else:
+        for candidate_key, refs in candidate_refs.items():
+            if not nonempty_string(candidate_key):
+                errors.append("assessment.candidate_fact_refs has an invalid candidate ID")
+                continue
+            ref_set = string_set_allow_empty(refs)
+            if ref_set is None:
+                errors.append(
+                    f"assessment.candidate_fact_refs.{candidate_key} must be a unique string array"
+                )
+            elif not ref_set <= set(fact_catalog):
+                errors.append(
+                    f"assessment.candidate_fact_refs.{candidate_key} references unknown facts"
+                )
+    if not isinstance(assessment.get("candidate_selection"), dict):
+        errors.append("assessment.candidate_selection must be an object")
+    if not isinstance(assessment.get("strict_audits"), dict):
+        errors.append("assessment.strict_audits must be an object")
+    else:
+        for name, audit in assessment["strict_audits"].items():
+            label = f"assessment.strict_audits.{name}"
+            if not isinstance(audit, dict):
+                errors.append(f"{label} must be an object")
+                continue
+            status = audit.get("status")
+            if status not in {"matched", "test_required", "unmatched"}:
+                errors.append(f"{label}.status is invalid")
+                continue
+            unknowns = audit.get("unknowns")
+            if not isinstance(unknowns, list) or not all(
+                nonempty_string(item) for item in unknowns
+            ):
+                errors.append(f"{label}.unknowns must be a string array")
+            if status == "matched" and unknowns != []:
+                errors.append(f"{label} matched audit must have unknowns=[]")
+            if status == "test_required":
+                if name not in CONDITIONAL_TEST_AUDITS:
+                    errors.append(f"{label} is not allowed to be test_required")
+                if not isinstance(unknowns, list) or not unknowns:
+                    errors.append(f"{label}.unknowns must be non-empty for test_required")
+                for field in ("bounded_mitigations", "test_obligations"):
+                    value = audit.get(field)
+                    if not isinstance(value, list) or not value or not all(
+                        nonempty_string(item) for item in value
+                    ):
+                        errors.append(
+                            f"{label}.{field} must be a non-empty string array"
+                        )
+    if not isinstance(assessment.get("discrepancies"), list):
+        errors.append("assessment.discrepancies must be an array")
 
     inventory = data.get("resource_inventory")
     resources: dict[str, dict[str, Any]] = {}
@@ -283,13 +421,46 @@ def validate(data: dict[str, Any], templates: dict[str, Any]) -> list[str]:
         errors.append("topology_match.blockers must be a string array")
 
     if not errors:
-        selected_topology = topology_match.get("topology")
-        expected = recompute_topology_match(
-            data,
-            templates,
-            selected_topology if isinstance(selected_topology, str) else None,
-        )
-        if topology_match != expected:
+        candidate_document = build_candidate_document(data, templates)
+        candidate_ids = {
+            item["candidate_id"] for item in candidate_document["candidates"]
+        }
+        extra_refs = set(candidate_refs) - candidate_ids
+        if extra_refs:
+            errors.append(
+                "assessment.candidate_fact_refs contains unknown candidates: "
+                + ", ".join(sorted(extra_refs))
+            )
+        profile = normalize_profile(data, None)
+        expected_selection = select(candidate_document, data, profile)
+        if assessment.get("candidate_selection") != expected_selection:
+            errors.append("assessment.candidate_selection does not equal deterministic recomputation")
+        if assessment.get("selected_candidate_id") != expected_selection.get(
+            "selected_candidate_id"
+        ):
+            errors.append("assessment.selected_candidate_id is inconsistent")
+        if assessment.get("selected_topology") != expected_selection.get(
+            "selected_topology"
+        ):
+            errors.append("assessment.selected_topology is inconsistent")
+
+        selected_topology = expected_selection.get("selected_topology")
+        if isinstance(selected_topology, str):
+            expected_match = recompute_topology_match(
+                data,
+                templates,
+                selected_topology=selected_topology,
+                selected_candidate_id=expected_selection.get("selected_candidate_id"),
+            )
+        else:
+            expected_match = {
+                "topology": None,
+                "selected_candidate_id": None,
+                "candidate_mappings": [],
+                "blockers": expected_selection["blockers"],
+                "generated_by": "deterministic_topology_matcher",
+            }
+        if topology_match != expected_match:
             errors.append("topology_match does not equal deterministic recomputation")
     return errors
 

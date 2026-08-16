@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 import unittest
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from validate_consumed_fields import validate_consumed_fields
 

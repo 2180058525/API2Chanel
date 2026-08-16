@@ -9,7 +9,7 @@
 ## 必读输入
 
 - `api_info.json`：`selected_apis`、credential/runtime contracts、carrier binding、mock/test obligations；
-- `communication_model.md`：已物化拓扑、完整生命周期、Envelope、状态和恢复；
+- `communication_model.md`：已物化拓扑、完整生命周期、无 generation Envelope、Watermark/AgentID 身份、当前 Listener 进程状态和重启后的持续 polling 恢复；
 - `test_layer/ADAPTER_WORKFLOW.md`。
 
 若这两个文件相互矛盾，停止并回退 Model-Gen；不要选一个对生成代码更方便的解释。
@@ -28,8 +28,8 @@
 6. 将 `api_info.temporal_contract` 原样放入 `PLATFORM_CONTRACT.temporal_contract`。Mock 路由按精确单位/格式解析 request，按契约单位生成 response，执行 conversion 后的关系比较；反向范围、错误单位、非法 offset/格式必须返回契约错误且不改变平台 state。把每个 `oracle_cases[]` 的 check 加入指定 canonical variant，并从 request trace/state transition 计算结果。
 6. 为每个 test obligation 建立 driver、observable evidence、check 和 pass condition。
 7. 加入普通用户对象、系统对象、隐藏/删除对象、正候选畸形对象和纯噪声 continuation 页。
-8. 加入容量与 multipart 情景：至少 10240 raw bytes 的单 Carrier selected-binding round trip；契约可达时再加入多片、乱序、重复、缺片、恢复、错误 hash 和 cleanup。adapter 必须拒绝代码把 payload 写入未选中的小 metadata/text candidate。
-9. 若 topology 为 `listener_agent_direction_carrier`，在 `resource_discovery` 中分别延迟 agent/uplink 的 list 可见性，并记录角色、parent、物理 ID 与创建顺序。可执行 checks 必须拒绝 hello 前创建 downlink、Listener 因未看见 uplink 而补建第二个 uplink、Agent 预建 downlink，以及同 parent 下任一方向出现多个物理容器；通过顺序只能是 agent/uplink → clienthello → downlink/serverhello。
+8. 加入容量与 multipart 情景：至少 10240 raw bytes 的单 Carrier selected-binding round trip；契约可达时再加入多片、乱序、重复、缺片、同进程收敛、断连重上线、错误 hash 和 cleanup。adapter 必须拒绝代码把 payload 写入未选中的小 metadata/text candidate。
+9. 若 topology 为 `listener_agent_direction_carrier`，在 `resource_discovery` 中分别延迟 agent/uplink 的 list 可见性，并记录角色、parent、物理 ID 与创建顺序。可执行 checks 必须拒绝有效 poll 前创建 downlink、Listener 因未看见 uplink 而补建第二个 uplink、Agent 预建 downlink，以及同 parent 下任一方向出现多个物理容器；通过顺序只能是 agent/uplink → valid poll → downlink。
 
 ## Evaluator runtime 的规范形状
 

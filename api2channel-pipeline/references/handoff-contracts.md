@@ -45,16 +45,17 @@
 
 ### `api_match.json`
 
-定位：资源图与确定性拓扑选择专用文件；不是 Code Gen 或 Mocking 输入。
+定位：API 研究、全量资源图、全候选八能力评估与确定性拓扑选择归档；不是 Code Gen 或 Mocking 输入。
 
 必须包含：
 
-- schema 2.1 与平台名称；
+- schema 3.1、canonical identity、API version/base URLs 与 `analysis` 调研证据；
 - 当前平台 API 版本的全部一等资源抽象，不得按选中拓扑裁剪；
 - 每个资源的全部角色属性；无拓扑角色时使用空数组，同一资源允许多角色；
 - Carrier 已证实的 create/list/get 与真实 `carrier_fields`，允许部分能力供算法判定；
 - 只含 `contains`、但覆盖全部已验证直接包含关系的关系图，允许记录部分 capability；
-- 唯一 `topology_match`：先由 Matcher 枚举所有结构可行 topology、经全局容量比较后写入的选中拓扑、该拓扑候选角色映射、实际 Carrier 字段映射和 blockers。
+- `assessment`：全部候选的八能力证据、紧凑评估、精确 `selected_candidate_id`、完整 strict audits 与 discrepancies；
+- 唯一 `topology_match`：由第二个确定性算法从全部候选筛选后写入的选中拓扑、角色映射、实际 Carrier 字段映射和 blockers。
 
 Matcher 从全量图中推导可建立拓扑的闭合子图，不得删除未使用或不完整的节点与边。消费者：Model Gen matcher/validator；Pipeline 只读取 topology 与 blockers。禁止交给 Code Gen 或 Mocking；第三阶段直接信任 Gate M 已发布身份，并只读取 `api_info.json` 与 `communication_model.md`。
 
@@ -64,25 +65,28 @@ Matcher 从全量图中推导可建立拓扑的闭合子图，不得删除未使
 
 必须包含：
 
-- schema、平台、canonical `protocol`、`listener_name`、API version/base URLs；
+- schema 1.6、平台、canonical `protocol`、`listener_name`、API version/base URLs；
 - `protocol` 是跨阶段唯一命名源，必须满足 Model-Gen output contract；下游禁止再次缩写或规范化。模型首节的 `platform/protocol/listener_name` 标识表必须逐字复制这些值；
-- APIs.guru MCP 查询结果、官网时效性复核、唯一 contract source、完整 operation/resource index 和候选 operation 详细契约；
 - 单一 credential model、operator fields、runtime-derived fields；
 - token exchange、request injection、refresh、expiry/revocation 和 Listener/Agent 使用契约；
 - 只含通信状态机实际使用 operation 的 consumer-driven execution slice；
 - 每个 operation 的 request、success response、consumed fields、state effects、pagination、capacity 和控制流错误分类；`consumed_fields` 的每个字段必须显式声明 `in` 来源（`response`/`path`/`query`/`header`/`request`/`derived`），只有 `in: response` 允许 `data.*` 响应体指针，`in: path` 必须使用 operation path 中的 `{placeholder}` 且响应体不回显；
-- 每个 `selected_apis.<operation>` 的非空 `required_scopes`（官方 OR 语义列表 + 证据 URL）；
+- scope 契约：`required` 模式保存每个 operation 的非空官方 OR 语义
+  `required_scopes`；`not_applicable` 模式保存平台/operation 级直接官方证据、显式
+  `scope_requirement=not_applicable` 与空 `required_scopes`；
 - Carrier 字段绑定、候选/非候选两阶段分类；
 - `carrier_contract.capacity_selection`：全部 topology/binding 容量候选、证据/下界、`minimum_safe_raw_bytes=10240`、唯一 selected binding、通过安全硬门禁后最大的 `selected_safe_raw_payload_bytes`；
-- 九类 durable state contract；
+- `framework_identity_contract`：Listener Watermark 的格式、合法来源与生命周期（已有框架注入，或首次 Create 安全生成→私有 customData 保存/恢复→Create/Edit 返回 `ListenerData.Watermark`）、Teamserver 到 `TransportProfile` 的传递和 Agent `listener_type` 消费边界；
+- 当前 Listener 生命周期内的状态 contract，以及“Listener/服务器重启不改变运行中 Agent 的 Watermark/AgentID 身份，下一次 poll/heartbeat 自动恢复运行态；Agent 进程重启产生新 AgentID”的契约；禁止 generation/session 代次字段；
 - API-shaped mock state、副作用、分页场景和所有 `test_required` test obligations。
 - `temporal_contract`：每个时间字段的表示法/精确单位/时区/来源、跨单位转换、舍入/溢出、start/end 或 min/max 关系，以及 unit-conversion/valid-boundary/reversed-range Oracle cases；无时间字段时显式 not_applicable。
-- `auth.scopes`（最终所需授予集，非空）、`auth.scope_hierarchy`（官方证据、无环）、
-  `auth.scope_coverage`（granted/effective scopes、status=covered、uncovered_operations=[]）；
+- `auth.scope_mode` 与模式对应字段：`required` 使用非空 `auth.scopes`、有证据且无环的
+  hierarchy、`status=covered`；`not_applicable` 使用空 scopes/hierarchy、非空原因与
+  直接官方证据、`status=not_applicable`；两者均要求 `uncovered_operations=[]` 且
   `validate_scope_coverage.py` 退出码为 `0`。
-- API 发现、官方来源、bootstrap proof 与最终 feasibility/strict audits。
+- 最终 feasibility 状态、tier、blockers，以及 Mocking 必须执行的 strict-audit status/test obligations；完整研究、候选和审计证据不复制到本文件。
 
-Model Gen 内部由 API Acquisition 创建该文件，Topology Model 写 selected runtime slice，Credential Analysis 写 auth、bootstrap 和最终 feasibility；这些是同一共享上下文中的受控更新，不是跨阶段新增交接文件。
+Model Gen 内部由 Topology Model 在选中候选后创建该文件并写 selected runtime slice，Credential Analysis 写 auth 和最终精简 feasibility；API Acquisition 的研究与 bootstrap proof 留在 `api_match.json`。这些是同一共享上下文中的受控更新，不是跨阶段新增交接文件。
 
 消费者：Code Gen、Mocking。
 
@@ -90,7 +94,7 @@ Model Gen 内部由 API Acquisition 创建该文件，Topology Model 写 selecte
 
 定位：面向工程人员和 Code Gen 的简体中文完整行为规范。
 
-标题后的第一节必须是“已物化的平台拓扑”，并使用正文、表格和资源树描述实际平台对象；禁止用 JSON/YAML 拓扑块。后续按实际时序完整覆盖认证、Listener 创建、Agent 上线、heartbeat、task/result、双向文件传输、容量与分片、分页、候选分类、ACK、九类持久状态、多 Agent、公平调度、错误预算、恢复、清理、转换/API 对照和测试义务。
+标题后的第一节必须是“已物化的平台拓扑”，并使用正文、表格和资源树描述实际平台对象；禁止用 JSON/YAML 拓扑块。后续按实际时序完整覆盖认证、Listener 创建、Agent 上线、heartbeat、task/result、双向文件传输、容量与分片、分页、候选分类、ACK、当前 Listener 生命周期状态、多 Agent、公平调度、错误预算、断连重上线、清理、转换/API 对照和测试义务。
 
 消费者：Code Gen、Mocking。不得要求 Code Gen 读取 `api_match.json` 补充拓扑信息。
 
@@ -160,7 +164,7 @@ Mocking 可以修改第二阶段生成代码；仅 Oracle Evidence Repair 可按
 
 | 门禁 | 通过条件 | 失败 owner |
 |---|---|---|
-| Gate M | 四文件存在，`api_match.topology_match.topology` 非空、拓扑 validator=0、release identity validator=0、temporal contract validator=0、consumed-fields validator=0、scope coverage validator=0（每个 `selected_apis` operation 的 `required_scopes` 非空且被 `effective(auth.scopes)` 覆盖）、`api_info.feasibility.feasible=true` 且 tier 合法；selected Carrier safe raw ≥10240 且为全局硬门禁后最大容量 | Model Gen |
+| Gate M | 四文件存在，`api_match.topology_match.topology` 非空、拓扑 validator=0、release identity validator=0、temporal contract validator=0、consumed-fields validator=0、scope coverage validator=0（`required` 模式闭包覆盖，或 `not_applicable` 模式官方证据闭合）、`api_info.feasibility.feasible=true` 且 tier 合法；selected Carrier safe raw ≥10240 且为全局硬门禁后最大容量 | Model Gen |
 | Gate C | Listener 目录与两个 Connector 文件存在，Code Gen 返回 pass | Code Gen |
 | Gate T | freeze、编译、AgentID/semantic、platform temporal Oracle、≥10240-byte capacity preflight、variants、完整 e2e、Oracle repair evidence history 与测试临时产物清理全部通过 | Mocking；若证实契约缺陷则回退对应上游 owner |
 

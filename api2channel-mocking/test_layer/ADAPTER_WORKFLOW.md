@@ -82,7 +82,7 @@ PLATFORM_CONTRACT = {
                 "activate_after": "authentication",
             },
         ],
-        "pagination_and_sync_recovery": [],
+        "pagination_and_listener_restart_recovery": [],
         "resource_discovery": [],
         "delete_as_ack": [],
     },
@@ -107,11 +107,11 @@ TEST_VARIANTS = {
         "faults": ["contract_valid_field_shuffle", "retryable_response"],
         "checks": ["robust_response_consumption", "retry_converged"],
     },
-    "pagination_and_sync_recovery": {
-        "feature": "complete_traversal_and_restart",
+    "pagination_and_listener_restart_recovery": {
+        "feature": "complete_traversal_and_listener_restart_recovery",
         "applicable": True,
-        "faults": ["two_page_dataset", "checkpoint_restart"],
-        "checks": ["last_page_visited", "stable_id_dedupe", "restart_converged"],
+        "faults": ["two_page_dataset", "listener_restart"],
+        "checks": ["last_page_visited", "stable_id_dedupe", "stable_watermark", "same_agent_continues_polling"],
     },
     "resource_discovery": {
         "feature": "bootstrap_and_eventual_visibility",
@@ -285,7 +285,7 @@ carrier-only required fields. The variant must prove:
   messages, user content, audit/control records, tombstones, hidden/deleted objects, files,
   events, pages or other contract-declared object variants.
 
-### `pagination_and_sync_recovery`
+### `pagination_and_listener_restart_recovery`
 
 For every `pagination_required=true` operation:
 
@@ -294,7 +294,7 @@ For every `pagination_required=true` operation:
 - when mixed item types are contract-reachable, make at least one page contain only
   non-candidates while still returning continuation, then place a valid Carrier on a later
   page and verify it is processed;
-- interrupt at a contract-relevant checkpoint and verify durable restore or bounded rescan;
+- restart the Listener; verify the still-running Agent retains the same Listener Watermark and runtime AgentID, continues polling after bounded backoff, and the restarted Listener restores runtime state from that valid poll; bounded rescan is permitted only within one still-running process;
 - exercise cursor repetition/expiry or offset drift only when declared by the contract.
 
 Skip only when `pagination_required=false` includes an enforceable `single_page_proof`.
@@ -308,15 +308,16 @@ Do not combine a raw create-attempt count assertion with duplicate convergence. 
 candidates and deterministic selection only when reachable in the contract.
 
 When an initialization request uses an alias but responses use canonical IDs, this variant
-must materialize a different opaque ID in create/list/direct-get responses and verify restart
-discovery reuses the same physical resource. Literal alias-to-response comparison and duplicate
-creation must fail the variant.
+must materialize a different opaque ID in create/list/direct-get responses and verify same-process
+discovery reuses the physical resource. After Listener restart, require recovery from the same
+Watermark/AgentID scope rather than a new handshake. Literal alias-to-response comparison and duplicate creation
+must fail the variant.
 
 For `listener_agent_direction_carrier`, delay list visibility of the Agent-created agent/uplink
 containers independently while direct-get remains successful. Record every container create with
-role, parent, physical ID and its position relative to valid clienthello. Require exactly this
-order: Agent container/uplink exist → clienthello is accepted → one downlink is created →
-serverhello is written. Fail on any downlink before valid clienthello, any second uplink/downlink
+role, parent, physical ID and its position relative to a valid Agent poll. Require exactly this
+order: Agent container/uplink exist → valid poll is accepted → one downlink is created →
+the next poll can consume it. Fail on any downlink before a valid poll, any second uplink/downlink
 under the same parent even if later canonical selection converges, or any create fallback caused
 only by delayed discovery. This is a role-level uniqueness assertion, not merely one resource per
 idempotency key.
@@ -324,8 +325,8 @@ idempotency key.
 ### `delete_as_ack`
 
 Exercise every terminal observation form enumerated by `mock_contract` for the selected ACK
-transition. Converge only when durable state contains the expected protocol-owned physical ID,
-ownership evidence and committed ACK/cleanup intent. Do not invent platform response forms not
+transition. Converge only when current-session state contains the expected protocol-owned physical
+ID, ownership evidence and recorded ACK/cleanup intent. Do not invent platform response forms not
 present in the contract.
 
 ## Test Obligations And Executable Checks
@@ -368,7 +369,7 @@ Apply to every selected communication model and make them executable from `happy
 - for JSON/Base64 bindings observe JSON parse and per-chunk Base64 decode; for raw/media bindings
   observe bounded binary stream reads/writes without routing payload through the JSON parser;
   in both cases observe checked 64-bit offset write on Agent receive, full length/hash
-  verification, reassembly, durable delivery and only-then ACK;
+   verification, reassembly, current-session delivery record and only-then ACK;
 - drive one object just beyond the selected binding's safe bound and require bounded rejection
   without ACK when that boundary is practical within the test cap;
 - verify timeout/close cleanup removes local temp state while exact-owned remote fragments
@@ -383,9 +384,9 @@ Apply only when the selected communication model uses hierarchical file/object r
 the variant has the required executable driver:
 
 - represent Listener root, Agent and direction containers as parent-linked nodes;
-- require valid `clienthello` before registration/downlink creation;
+- require a valid poll before registration/downlink creation;
 - for `listener_agent_direction_carrier`, enforce the single creator split: Agent creates
-  agent/uplink, Listener creates downlink only after valid clienthello; delay uplink visibility
+  agent/uplink, Listener creates downlink only after a valid poll; delay uplink visibility
   and require one physical container per direction with no cross-side create fallback;
 - verify per-Agent/per-direction list/read/delete isolation for all launched Agents; require at
   least two only in a variant that explicitly launches two Agents;
@@ -394,7 +395,7 @@ the variant has the required executable driver:
 - add file atomic-commit, resumable-session and directory-isolation assertions when a real
   file task is driven; do not duplicate the universal chunk checks here;
 - delete only the target Agent subtree on `agent_remove`; preserve hierarchy on transient
-  disconnect and preserve Listener root on Stop unless the contract explicitly says otherwise.
+  disconnect and preserve Listener root on Stop unless the contract explicitly says otherwise; after a Listener restart the still-running Agent resumes by polling with the same Watermark and AgentID, while an Agent process restart uses its new runtime AgentID.
 
 ## Independent Audit And Freeze
 
@@ -427,7 +428,7 @@ python api2channel-mocking/test_layer/run.py adapter-freeze `
 ```
 
 For `test_required_feasible`, `visibility_consistency`, `pagination_contract` and
-`restart_cleanup` may remain `test_required`. `capacity_continuity` may also remain
+`listener_restart_recovery` may remain `test_required`. `capacity_continuity` may also remain
 `test_required` only when `capacity_selection.evidence_status=secondary_test_required`, the
 selected candidate has a secondary lower bound of at least 10240 bytes with a URL, and a bounded
 real-platform probe obligation is non-empty. Every conditional audit needs non-empty unknowns,

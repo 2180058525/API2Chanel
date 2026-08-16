@@ -216,6 +216,28 @@ def agent_identity_semantic_errors(connector_cpp: Path) -> list[str]:
     return errors
 
 
+def watermark_identity_semantic_errors(listener_dir: Path, connector_cpp: Path) -> list[str]:
+    """Require framework Listener Watermark and reject the removed generation field."""
+    connector_source = connector_cpp.read_text(encoding="utf-8", errors="replace")
+    listener_source = "\n".join(
+        path.read_text(encoding="utf-8", errors="replace")
+        for path in listener_dir.glob("*.go")
+    )
+    errors: list[str] = []
+    if "watermark" not in connector_source.lower():
+        errors.append(
+            "Listener identity contract: Connector must obtain listener_id from "
+            "TransportProfile.Watermark"
+        )
+    if re.search(r"\bgeneration\b", connector_source, re.IGNORECASE) or re.search(
+        r"\bgeneration\b", listener_source, re.IGNORECASE
+    ):
+        errors.append(
+            "Listener identity contract: generated protocol must not define or transport generation"
+        )
+    return errors
+
+
 def generated_identity_errors(run_dir: Path, listener_dir: Path, connector_cpp: Path) -> list[str]:
     """Compare generated names with the sole canonical identity in api_info.json."""
     errors: list[str] = []
@@ -334,7 +356,35 @@ def _defined_function_body(source: str, qualified_name: str) -> str | None:
     return source[match.end():pos - 1] if depth == 0 else None
 
 
+def selected_payload_requires_base64_decode(run_dir: Path) -> bool:
+    """Keep the generic Base64 gate for text bindings, but not raw media."""
+    try:
+        api_info = json.loads((run_dir / "api_info.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        # Preserve the stricter historical check when the contract is unreadable.
+        return True
+    carrier_contract = api_info.get("carrier_contract")
+    selection = (
+        carrier_contract.get("capacity_selection")
+        if isinstance(carrier_contract, dict)
+        else None
+    )
+    binding = (
+        selection.get("selected_payload_binding")
+        if isinstance(selection, dict)
+        else None
+    )
+    encoding = binding.get("encoding") if isinstance(binding, dict) else None
+    return str(encoding).lower() not in {
+        "binary",
+        "binary_envelope",
+        "raw",
+        "raw_media",
+    }
+
+
 def universal_chunk_semantic_errors(
+    run_dir: Path,
     listener_dir: Path,
     connector_cpp: Path,
 ) -> list[str]:
@@ -394,10 +444,13 @@ def universal_chunk_semantic_errors(
     required_connector_markers = {
         "checked 64-bit temp-file seek": r"\bSetFilePointerEx\s*\(",
         "temp-file write": r"\bWriteFile\s*\(",
-        "per-chunk Base64 decode": r"\b(?:TransportBase64Decode|Base64Decode)\s*\(",
         "chunk bitmap/state": r"\bchunk_(?:seen|received|part_sizes)\b",
         "logical payload hash": r"\b(?:payload_sha256|payload_hash|SHA256)\b",
     }
+    if selected_payload_requires_base64_decode(run_dir):
+        required_connector_markers["per-chunk Base64 decode"] = (
+            r"\b(?:TransportBase64Decode|Base64Decode)\s*\("
+        )
     for label, pattern in required_connector_markers.items():
         if not re.search(pattern, connector_all, re.IGNORECASE):
             errors.append(f"all-channel chunk contract: Connector lacks {label}")
@@ -563,8 +616,8 @@ def file_object_semantic_errors(
         "agent folder": ("agent_folder", "agentfolder"),
         "uplink folder": ("uplink",),
         "downlink folder": ("downlink",),
-        "clienthello": ("clienthello", "client_hello"),
-        "serverhello": ("serverhello", "server_hello"),
+        "steady poll": ("poll", "heartbeat"),
+        "Listener Watermark": ("watermark",),
     }
     for label, alternatives in connector_terms.items():
         if not any(term in connector_lower for term in alternatives):
@@ -574,8 +627,8 @@ def file_object_semantic_errors(
         "Agent-folder discovery": ("listfolders", "list_folders", "child folder"),
         "uplink polling": ("uplink",),
         "downlink creation": ("downlink",),
-        "valid clienthello registration": ("clienthello", "client_hello"),
-        "serverhello response": ("serverhello", "server_hello"),
+        "valid poll registration": ("poll", "heartbeat"),
+        "Listener Watermark": ("watermark",),
     }
     for label, alternatives in listener_terms.items():
         if not any(term in listener_lower for term in alternatives):
@@ -653,8 +706,20 @@ def summarize_e2e_output(output: str, returncode: int) -> dict:
             "distinct_task_update_count": len(task_update_ids) if isinstance(task_update_ids, dict) else 0,
             "lifecycle_evidence": result.get("lifecycle_evidence", {}),
             "multipart_driver": result.get("multipart_driver", {}),
+            # A long-running Agent is intentionally terminated by the E2E
+            # harness at the end of the observation window.  Preserve the
+            # pre-teardown liveness evidence so its post-termination return
+            # code cannot be mistaken for a runtime failure.
+            "agent_liveness": result.get("agent_liveness", {}),
+            "mock_state_snapshot": result.get("mock_state_snapshot", {}),
             "listener_stdout_tail": (
                 result.get("listener_stdout_tail", "")
+                if not item.get("ok")
+                else ""
+            ),
+            "agent_returncode": result.get("agent_returncode"),
+            "agent_stdout_tail": (
+                result.get("agent_stdout_tail", "")
                 if not item.get("ok")
                 else ""
             ),
@@ -884,8 +949,11 @@ def main() -> int:
     semantic_errors = generated_identity_errors(run_dir, listener_dir, connector_cpp)
     semantic_errors.extend(connector_semantic_errors(connector_cpp))
     semantic_errors.extend(agent_identity_semantic_errors(connector_cpp))
+    semantic_errors.extend(watermark_identity_semantic_errors(listener_dir, connector_cpp))
     semantic_errors.extend(endpoint_injection_errors(listener_dir, connector_cpp))
-    semantic_errors.extend(universal_chunk_semantic_errors(listener_dir, connector_cpp))
+    semantic_errors.extend(
+        universal_chunk_semantic_errors(run_dir, listener_dir, connector_cpp)
+    )
     semantic_errors.extend(
         carrier_capacity_semantic_errors(run_dir, listener_dir, connector_cpp)
     )
@@ -1006,7 +1074,7 @@ def main() -> int:
             e2e = run(
                 e2e_cmd,
                 repo_root,
-                timeout=max(600, args.hold_seconds + args.agent_timeout + 1500),
+                timeout=max(600, args.hold_seconds + args.agent_timeout + 1950),
                 env=e2e_env,
                 capture_full_stdout=True,
             )

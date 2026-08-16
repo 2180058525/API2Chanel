@@ -12,9 +12,9 @@
 
 “一等资源类型”指具有独立身份、可被 endpoint 创建、列举、检索、更新或删除的平台对象。普通 request/response 包装、标量字段、内联配置对象不单独建资源节点。不能参与当前四种拓扑的资源仍必须保留，使用 `role_traits: []`。
 
-建图前必须固定 API 家族和版本，并遍历官方对象目录、endpoint 索引或 OpenAPI schema。若平台把 Public API、Admin API 等拆成独立产品面，按用户输入确定边界；用户未限定时覆盖用于通信分析的主 Public API，并在 `api_info.json.analysis` 记录边界。不能把“未被当前拓扑使用”当作排除理由。
+建图前必须固定 API 家族和版本，并遍历官方对象目录、endpoint 索引或 OpenAPI schema。若平台把 Public API、Admin API 等拆成独立产品面，按用户输入确定边界；用户未限定时覆盖用于通信分析的主 Public API，并在 `api_match.json.analysis` 记录边界。不能把“未被当前拓扑使用”当作排除理由。
 
-严禁先选择拓扑再补资源，或因节点/关系无法参与选中拓扑而将其删除。API 研究细节和运行时协议仍保存在 `api_info.json`，不进入 `api_match.json`。
+严禁先选择拓扑再补资源，或因节点/关系无法参与选中拓扑而将其删除。API 研究细节保存在 `api_match.json.analysis`；运行时协议只保存在 `api_info.json`。
 
 ## 2. 全量资源节点
 
@@ -48,7 +48,7 @@
 - `container`：能够物理分隔 Agent 或 Direction 的资源；
 - `carrier`：具有可承载通信内容的真实字段或正文/media/blob surface；完整 create/list/get 闭包不是记录该属性的前提，而是 Matcher 的接受条件。
 
-完整 OpenAPI schema、认证、来源、权限、分页、容量、ACK、清理和审计保存在 `api_info.json`。
+完整 API 研究、认证原语、来源与候选评估保存在 `api_match.json`；选中信道的分页、容量、ACK、清理和测试契约保存在 `api_info.json`。
 
 ## 3. Carrier 属性与实际字段
 
@@ -67,6 +67,7 @@ Carrier 属性直接标记在资源节点中，并如实记录已证实的能力
   },
   "carrier_fields": [
     {
+      "binding_id": "message_text",
       "path": "body.content.text",
       "logical_fields": ["payload", "agent_id", "direction"],
       "write_operations": ["send_message"],
@@ -82,9 +83,9 @@ Carrier 属性直接标记在资源节点中，并如实记录已证实的能力
 - create/list/get 三组 operation 非空且均属于 `operations`；
 - create operation 能写入所选 `carrier_fields`；
 - get/download operation 能读取所选 payload；list operation 只需返回 stable ID 和候选 routing metadata；
-- 字段组合承载 `payload` 和当前拓扑要求编码的逻辑字段。
+- 语义 binding 的最小字段闭包承载 `payload` 和当前拓扑要求编码的逻辑字段。
 
-`carrier_fields.path` 是真实平台字段或明确的 raw body 绑定（如 `$request.media_body`、`$response.media_body`）；`logical_fields` 表示该 surface 承载的协议内容。若 request 与 response 使用不同物理路径，分别记录多个字段。write-only 字段使用 `read_operations: []`，read-only 字段使用 `write_operations: []`，不得合并成虚构路径。小 metadata 与大正文同时可用时必须全部记录；Matcher 保留所有 payload-surface-distinct 组合，即使正文组合是 metadata 组合的字段超集，容量选择由下游按 `carrier-capacity-selection.md` 完成。
+`binding_id` 把同一语义 surface 的 write、direct-get/download 和 list projection 归组；它不是字段名推断结果，必须由 API 契约明确指定。`carrier_fields.path` 是真实字段或 raw body 绑定。request/response 路径不同就分别记录，但共享 `binding_id`。小 metadata 与大正文都保留为不同 binding；任意字段超集不创建新 binding。只有明确跨多个字段分片、并具有独立容量计算的策略才能使用一个聚合 binding。
 
 ## 4. 唯一关系：`contains`
 
@@ -135,7 +136,7 @@ block contains block
 
 ## 6. 进入 Matcher 前的完整性检查
 
-- 顶层只有 `schema_version`、`platform`、`resource_inventory`、`relations`；
+- 顶层为 schema 3.1 输出契约字段；本阶段只修改 `resource_inventory` 与 `relations`；
 - 当前平台 API 版本的全部一等资源类型均已进入 `resource_inventory`；
 - 每个资源只出现一次；允许 `role_traits=[]`，也允许一个资源具有多个 traits；
 - 每个 `carrier` 节点如实记录已知 create/list/get 和实际字段，允许能力不完整；

@@ -30,6 +30,7 @@ from adaptix_test.adapter_freeze import (  # noqa: E402
 )
 from adaptix_test.e2e import (  # noqa: E402
     complete_runtime_observation,
+    read_stable_mock_state,
     runtime_report_evidence,
     stage_run,
     validate_e2e_endpoint_switch,
@@ -51,6 +52,9 @@ from compile_generated import (  # noqa: E402
     generated_identity_errors,
     materialized_selected_topology,
     normalize_adapter_reference,
+    summarize_e2e_output,
+    universal_chunk_semantic_errors,
+    watermark_identity_semantic_errors,
 )
 
 
@@ -82,7 +86,7 @@ def make_module() -> ModuleType:
             "response_robustness": [
                 {"fault": "shuffle", "operation_key": "list", "activate_after": "authentication"}
             ],
-            "pagination_and_sync_recovery": [
+            "pagination_and_listener_restart_recovery": [
                 {"fault": "two_pages", "operation_key": "list", "activate_after": "authentication"}
             ],
             "resource_discovery": [
@@ -110,7 +114,7 @@ def make_module() -> ModuleType:
             "faults": ["shuffle"],
             "checks": ["parsed"],
         },
-        "pagination_and_sync_recovery": {
+        "pagination_and_listener_restart_recovery": {
             "feature": "pagination",
             "faults": ["two_pages"],
             "checks": ["all_pages"],
@@ -190,6 +194,31 @@ class AdapterModelTests(unittest.TestCase):
             )
             errors = carrier_capacity_semantic_errors(run, listener, connector)
             self.assertTrue(any("must be >= 10240" in item for item in errors))
+
+    def test_raw_media_binding_does_not_require_base64_decode(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            run = Path(temp)
+            listener = run / "listener"
+            listener.mkdir()
+            connector = run / "ConnectorSynthetic.cpp"
+            (run / "api_info.json").write_text(
+                json.dumps(
+                    {
+                        "carrier_contract": {
+                            "capacity_selection": {
+                                "selected_payload_binding": {
+                                    "encoding": "binary_envelope"
+                                }
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            connector.write_text("void ConnectorSynthetic::SendDataChunked() {}\n", encoding="utf-8")
+            (listener / "transport.go").write_text("package main\n", encoding="utf-8")
+            errors = universal_chunk_semantic_errors(run, listener, connector)
+            self.assertFalse(any("Base64 decode" in item for item in errors))
 
     def test_relative_adapter_path_is_resolved_before_subprocess_cwd_change(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -343,7 +372,7 @@ class RuntimeEvidenceTests(unittest.TestCase):
         driver_calls: list[str] = []
         driver_ids = (
             "response_robustness",
-            "pagination_and_sync_recovery",
+            "pagination_and_listener_restart_recovery",
             "resource_discovery",
             "delete_as_ack",
         )
@@ -464,6 +493,14 @@ class ListenerFirstLifecycleTests(unittest.TestCase):
         self.assertIn('"profile_source":      "running_listener_instance"', HARNESS_GO)
         self.assertIn('"profile_obtained_after_start": true', HARNESS_GO)
 
+    def test_agent_build_uses_the_running_listener_create_watermark(self) -> None:
+        self.assertIn("Watermark: listenerData.Watermark", HARNESS_GO)
+        self.assertIn('"watermark_source":    "listener_create_result"', HARNESS_GO)
+        self.assertNotIn(
+            'listenerWatermark := flag.String("listener-watermark"',
+            HARNESS_GO,
+        )
+
     def test_unstarted_get_profile_failure_remains_observable(self) -> None:
         lifecycle_branch = HARNESS_GO.index("if *startListener {")
         start = HARNESS_GO.index("if err := ext.Start()", lifecycle_branch)
@@ -533,6 +570,60 @@ class MockStatePersistenceTests(unittest.TestCase):
         self.assertIn("with self.state_lock:", source)
         self.assertIn("temporary.replace(cls.state_file)", source)
 
+    def test_windows_reader_retries_until_wsl_snapshot_is_stable(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            state_path = Path(temp) / "mock_state.json"
+            state_path.write_text("{}", encoding="utf-8")
+
+            def publish() -> None:
+                time.sleep(0.03)
+                state_path.write_text(
+                    json.dumps({"observations": {"requests": [{"path": "/ready"}]}}),
+                    encoding="utf-8",
+                )
+
+            import threading
+            import time
+
+            writer = threading.Thread(target=publish)
+            writer.start()
+            state, evidence = read_stable_mock_state(
+                state_path,
+                timeout=1.0,
+                poll_interval=0.02,
+            )
+            writer.join()
+            self.assertEqual(state["observations"]["requests"][0]["path"], "/ready")
+            self.assertEqual(evidence["status"], "stable")
+
+    def test_e2e_summary_retains_pre_teardown_agent_liveness(self) -> None:
+        raw = {
+            "ok": False,
+            "variants": [{
+                "variant": "happy_path",
+                "ok": False,
+                "result": {
+                    "checks": [],
+                    "runtime_errors": [],
+                    "task_codec_ok": False,
+                    "steady_state_ok": False,
+                    "agent_liveness": {
+                        "running_before_harness_teardown": True,
+                        "terminated_by_harness": True,
+                        "returncode_after_harness_teardown": 1,
+                        "returncode_is_runtime_failure": False,
+                    },
+                    "mock_state_snapshot": {"status": "stable"},
+                    "listener_result": {},
+                },
+            }],
+        }
+        summary = summarize_e2e_output(json.dumps(raw), returncode=1)
+        evidence = summary["variants"][0]["agent_liveness"]
+        self.assertTrue(evidence["running_before_harness_teardown"])
+        self.assertFalse(evidence["returncode_is_runtime_failure"])
+        self.assertEqual(summary["variants"][0]["mock_state_snapshot"]["status"], "stable")
+
 
 class GeneratedIdentitySemanticTests(unittest.TestCase):
     def test_connector_agent_id_must_come_from_framework(self) -> None:
@@ -576,6 +667,30 @@ class GeneratedIdentitySemanticTests(unittest.TestCase):
             errors = generated_identity_errors(run, listener, connector)
             self.assertTrue(any("differs from api_info.protocol" in item for item in errors))
             self.assertTrue(any("listener directory" in item for item in errors))
+
+    def test_watermark_identity_rejects_generation_field(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            listener = root / "listener"
+            listener.mkdir()
+            connector = root / "ConnectorSynthetic.cpp"
+            (listener / "pl_main.go").write_text(
+                "func f() { watermark := profile.Watermark }\n",
+                encoding="utf-8",
+            )
+            connector.write_text(
+                "void f(){ auto id = this->agent->info->agent_id; const char* watermark = \"x\"; }",
+                encoding="utf-8",
+            )
+            self.assertEqual(watermark_identity_semantic_errors(listener, connector), [])
+
+            connector.write_text(
+                "void f(){ auto generation = 1; }",
+                encoding="utf-8",
+            )
+            errors = watermark_identity_semantic_errors(listener, connector)
+            self.assertTrue(any("Watermark" in item for item in errors))
+            self.assertTrue(any("generation" in item for item in errors))
 
 
 class FileObjectSemanticTests(unittest.TestCase):
@@ -712,7 +827,7 @@ class VariantSchedulingTests(unittest.TestCase):
         variants = [
             {"variant": "happy_path", "ok": True},
             {"variant": "response_robustness", "ok": False},
-            {"variant": "pagination_and_sync_recovery", "ok": True},
+            {"variant": "pagination_and_listener_restart_recovery", "ok": True},
             {"variant": "resource_discovery", "ok": False},
             {"variant": "delete_as_ack", "ok": True},
         ]
@@ -928,7 +1043,7 @@ class FreezeModelTests(unittest.TestCase):
             "ack_durability",
             "capacity_continuity",
             "identity_isolation",
-            "restart_cleanup",
+            "listener_restart_recovery",
             "artifact_consistency",
         ]
         audits = {
@@ -973,7 +1088,7 @@ class FreezeModelTests(unittest.TestCase):
         (run / "api_info.json").write_text(
             json.dumps(
                 {
-                    "schema_version": "1.5",
+                    "schema_version": "1.6",
                     "platform": "synthetic",
                     "protocol": "synthetic",
                     "listener_name": "BeaconSynthetic",
@@ -1119,7 +1234,7 @@ PLATFORM_CONTRACT = {{
     "fault_plan": {{
         "happy_path": [],
         "response_robustness": [],
-        "pagination_and_sync_recovery": [],
+        "pagination_and_listener_restart_recovery": [],
         "resource_discovery": [],
         "delete_as_ack": [],
     }},
@@ -1134,7 +1249,7 @@ PLATFORM_CONTRACT = {{
 TEST_VARIANTS = {{
     "happy_path": {{"feature": "lifecycle", "checks": {happy_checks}, "faults": []}},
     "response_robustness": {{"feature": "responses", "checks": ["parsed"], "faults": []}},
-    "pagination_and_sync_recovery": {{"feature": "pagination", "checks": ["paged"], "faults": []}},
+    "pagination_and_listener_restart_recovery": {{"feature": "pagination", "checks": ["paged", "same_agent_continues_polling"], "faults": []}},
     "resource_discovery": {{"feature": "discovery", "checks": ["eventual_visibility"], "faults": []}},
     "delete_as_ack": {{"feature": "ack", "checks": ["acked"], "faults": []}},
 }}

@@ -94,7 +94,7 @@ Connector 同时存在唯一 `ConnectorXxx.h` 与 `.cpp`。
 - visibility timeout 与 permission/validation error 分开；
 - alias 与 canonical opaque ID 不做字面比较，后续 parent/checkpoint/cleanup 只用 canonical ID；
 - 重启不重复创建已持久化资源。
-- 每个物化角色只有契约指定的创建方。四层拓扑必须是 Agent 创建 agent/uplink、Listener 在 valid clienthello 后创建 downlink；Listener 不创建 uplink，Connector 不创建 downlink。
+- 每个物化角色只有契约指定的创建方。四层拓扑必须是 Agent 创建 agent/uplink、Listener 在有效 poll 后创建 downlink；Listener 不创建 uplink，Connector 不创建 downlink。
 - 在 agent/uplink 的 list visibility 被延迟但 direct-get 成功时，同 parent 下每个方向仍只有一个物理容器；任何 hello 前 downlink 或第二个同角色 ID 都判为失败，不能用“最终选择 canonical ID”掩盖重复创建。
 
 对每个 list/search/poll 验证：
@@ -137,16 +137,16 @@ serialized_request_size(raw_chunk, envelope, base64, escaping)
 - resumable transport chunk 不冒充 application chunk；
 - 所有 payload 无条件走统一 chunk/reassembly，包括单片；
 - 接收逐片 Base64 decode，以 64 位 offset 写 temp file；
-- bitmap/checkpoint 处理重复、乱序、缺片和重启；
+- bitmap/checkpoint 在同一 Agent 进程处理重复、乱序和缺片；Listener 重启后，运行中 Agent 保持相同 Watermark/AgentID 并持续 poll；
 - 完成时验证 logical size/hash 并原子提交；
 - 禁止完整 encoded concat、`BYTE** chunk_parts` 全量缓存或按完整 Base64 大小预分配；
 - orphan assembly 有 TTL/cleanup 且不删普通平台对象。
 
 File/Object 拓扑若契约要求 resumable upload，Listener 与 Connector 都必须实现 session URI、offset/range、status probe、retry/finalize。
 
-## 9. ACK、持久化与 cleanup
+## 9. ACK、当前会话状态与 cleanup
 
-ACK 必须晚于：正候选验证 → 完整重组 → 上层交付 → durable delivery commit。
+ACK 必须晚于：正候选验证 → 完整重组 → 上层交付 → 当前 Listener 生命周期内 delivery record。
 
 delete-as-ACK 必须区分：
 
@@ -155,11 +155,11 @@ delete-as-ACK 必须区分：
 - 200 empty items；
 - 未知缺失/权限遮蔽。
 
-前三种只有在 expected stable message ID、ownership、delivery record 与 cleanup intent 完整时才可收敛；未知缺失不能视为成功。
+前三种只有在当前会话的 expected stable message ID、ownership、delivery record 与 cleanup intent 完整时才可收敛；未知缺失不能视为成功。
 
-九类 durable state 均须落地并可恢复：`scope_state`、`agent_state`、`outbox_intents`、`inbox_physical`、`assemblies`、`delivered`、`cleanup_queue`、`poll_checkpoints`、`removed_agent_tombstones`。
+必须验证当前 Listener 生命周期内的 `scope_state`、`agent_state`、`inbox_physical`、`assemblies`、`delivered`、`cleanup_queue`、`poll_checkpoints` 与 `removed_agent_tombstones`。不得要求 Listener/服务器重启后读取、删除或恢复这些状态；重启后应观察同一运行 Agent 以相同 Watermark/AgentID 持续 poll 并恢复运行态。
 
-cleanup 只能作用于正匹配、属于当前 protocol/generation 的资源；Stop 不自动删除共享 root，除非模型明确且安全。
+cleanup 只能作用于正匹配、属于当前 `protocol + listener_id(Watermark) + agent_id` 的资源；Stop 不自动删除共享 root，除非模型明确且安全。
 
 ## 10. Connector 框架契约
 
@@ -215,14 +215,14 @@ cleanup 只能作用于正匹配、属于当前 protocol/generation 的资源；
 最终报告至少证明：
 
 - adapter freeze 当前有效；
-- registration 完成真实 clienthello/serverhello/connected commit；
-- 四层拓扑完成 `agent/uplink → clienthello → downlink/serverhello` 的单写者顺序，且平台状态中每个方向只有一个物理容器；
+- registration 完成真实 poll/heartbeat 的 Watermark/AgentID 绑定；
+- 四层拓扑完成 `agent/uplink → valid poll → downlink` 的单写者顺序，且平台状态中每个方向只有一个物理容器；
 - idle heartbeat 在观察窗口内持续发生；
 - 两个任务都完成 task/result 与 correlation；
 - `task_codec_ok=true`；
 - `steady_state_ok=true`；
 - pagination/recovery/discovery/delete-as-ACK variants 全部按适用性通过；
-- 双向 multipart/file 与 restart cleanup 有可执行证据；
+- 双向 multipart/file、Listener 重启后同一运行 Agent 的自动恢复，以及 Agent 重启后新 AgentID 范围隔离有可执行证据；
 - 没有真实平台网络请求。
 
 ## 14. 修复与回归

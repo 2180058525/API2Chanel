@@ -2,13 +2,13 @@
 """Enumerate every structural channel candidate in a platform resource graph.
 
 The public algorithm in this module does not select a winner.  A candidate is
-the exact tuple ``(topology, role_mapping, carrier_field_mappings)`` and gets a
+the exact tuple ``(topology, role_mapping, carrier_binding)`` and gets a
 stable content-derived ``candidate_id``.  ``select_channel.py`` consumes the
 complete candidate set and performs the eight-capability filtering step.
 
 The legacy ``match`` function and ``--topology/--write`` CLI remain available
-so schema-2.1 artifacts and ``validate_api_match.py`` stay reproducible while
-the first-stage workflow migrates to the two-algorithm interface.
+so published assessment artifacts and ``validate_api_match.py`` stay
+reproducible while the public workflow uses the two-algorithm interface.
 """
 
 from __future__ import annotations
@@ -22,10 +22,21 @@ from pathlib import Path
 from typing import Any
 
 
-SCHEMA_VERSION = "2.1"
+SCHEMA_VERSION = "3.1"
 GENERATED_FIELD = "topology_match"
-BASE_FIELDS = ("schema_version", "platform", "resource_inventory", "relations")
-CANDIDATE_SET_SCHEMA_VERSION = "1.0"
+BASE_FIELDS = (
+    "schema_version",
+    "platform",
+    "protocol",
+    "listener_name",
+    "api_version",
+    "base_urls",
+    "analysis",
+    "resource_inventory",
+    "relations",
+    "assessment",
+)
+CANDIDATE_SET_SCHEMA_VERSION = "1.1"
 
 
 def load_object(path: Path) -> dict[str, Any]:
@@ -87,20 +98,17 @@ def satisfying_edges(
     )
 
 
-def select_carrier_field_combinations(
+def select_carrier_bindings(
     resource: dict[str, Any],
     required_logical_fields: set[str],
     required_operation_groups: list[str],
-) -> list[list[dict[str, Any]]]:
-    """Return every payload-surface-distinct Carrier field mapping.
+) -> list[dict[str, Any]]:
+    """Return minimal, semantically distinct Carrier bindings.
 
-    A list/search operation is a discovery primitive: it must expose a stable
-    Carrier ID and enough routing metadata to identify candidates, but it need
-    not return the payload bytes.  The payload may be obtained with the
-    bounded direct-get/download operation.  Keeping all payload-surface-distinct
-    mappings also prevents a tiny metadata field from hiding a larger media or
-    file-body mapping before the capacity-selection gate can compare them.  A
-    superset is removed only when it adds no new payload-capable surface.
+    ``binding_id`` groups the write, direct-get/download, and optional list
+    projection of one coherent platform surface.  One candidate chooses one
+    payload binding plus only the additional binding groups required for list-
+    visible routing.  Arbitrary field supersets are never candidates.
     """
     if resource.get("stable_id") is not True:
         return []
@@ -125,16 +133,24 @@ def select_carrier_field_combinations(
     for field in raw_fields:
         if not isinstance(field, dict):
             continue
+        binding_id = field.get("binding_id")
         path = field.get("path")
         logical_fields = strings(field.get("logical_fields"))
         write_operations = strings(field.get("write_operations"))
         read_operations = strings(field.get("read_operations"))
-        if not isinstance(path, str) or not path or not logical_fields:
+        if (
+            not isinstance(binding_id, str)
+            or not binding_id
+            or not isinstance(path, str)
+            or not path
+            or not logical_fields
+        ):
             continue
         if not write_operations <= operations or not read_operations <= operations:
             continue
         fields.append(
             {
+                "binding_id": binding_id,
                 "platform_field": path,
                 "logical_fields": sorted(logical_fields),
                 "write_operations": sorted(write_operations),
@@ -142,7 +158,7 @@ def select_carrier_field_combinations(
             }
         )
 
-    fields.sort(key=lambda item: item["platform_field"])
+    fields.sort(key=lambda item: (item["binding_id"], item["platform_field"]))
     # list/search discovers stable IDs and routing metadata.  Payload closure is
     # provided by direct-get/download, so raw media bodies are valid Carriers.
     required_reads = groups.get("get", set())
@@ -150,61 +166,101 @@ def select_carrier_field_combinations(
     required_writes = groups.get("create", set())
     required_routing_fields = required_logical_fields - {"payload"}
 
-    valid: list[tuple[frozenset[int], frozenset[str], list[dict[str, Any]]]] = []
-    for size in range(1, len(fields) + 1):
-        for indexes in itertools.combinations(range(len(fields)), size):
-            index_set = frozenset(indexes)
-            payload_paths = frozenset(
-                fields[index]["platform_field"]
-                for index in indexes
-                if "payload" in fields[index]["logical_fields"]
-            )
-            if any(
-                previous <= index_set and previous_payload_paths == payload_paths
-                for previous, previous_payload_paths, _ in valid
-            ):
-                continue
-            combination = tuple(fields[index] for index in indexes)
-            logical = set().union(
-                *(set(item["logical_fields"]) for item in combination)
-            )
-            writes = set().union(
-                *(set(item["write_operations"]) for item in combination)
-            )
-            reads = set().union(
-                *(set(item["read_operations"]) for item in combination)
-            )
-            write_logical = set().union(
-                *(
-                    set(item["logical_fields"])
-                    for item in combination
-                    if set(item["write_operations"]) & required_writes
+    by_binding: dict[str, list[dict[str, Any]]] = {}
+    for field in fields:
+        by_binding.setdefault(field["binding_id"], []).append(field)
+
+    def closure(binding_ids: tuple[str, ...]) -> tuple[
+        list[dict[str, Any]], set[str], set[str], set[str], set[str], set[str], set[str]
+    ]:
+        combination = [
+            field
+            for binding_id in binding_ids
+            for field in by_binding[binding_id]
+        ]
+        logical = set().union(*(set(item["logical_fields"]) for item in combination))
+        writes = set().union(*(set(item["write_operations"]) for item in combination))
+        reads = set().union(*(set(item["read_operations"]) for item in combination))
+        write_logical = set().union(*(
+            set(item["logical_fields"])
+            for item in combination
+            if set(item["write_operations"]) & required_writes
+        ))
+        read_logical = set().union(*(
+            set(item["logical_fields"])
+            for item in combination
+            if set(item["read_operations"]) & required_reads
+        ))
+        list_logical = set().union(*(
+            set(item["logical_fields"])
+            for item in combination
+            if set(item["read_operations"]) & required_list_reads
+        ))
+        return combination, logical, writes, reads, write_logical, read_logical, list_logical
+
+    def is_valid(binding_ids: tuple[str, ...]) -> bool:
+        _, logical, writes, reads, write_logical, read_logical, list_logical = closure(
+            binding_ids
+        )
+        return (
+            required_logical_fields <= logical
+            and required_logical_fields <= write_logical
+            and required_logical_fields <= read_logical
+            and required_routing_fields <= list_logical
+            and required_writes <= writes
+            and required_reads <= reads
+        )
+
+    payload_bindings = []
+    for binding_id in sorted(by_binding):
+        _, _, _, _, write_logical, read_logical, _ = closure((binding_id,))
+        if "payload" in write_logical and "payload" in read_logical:
+            payload_bindings.append(binding_id)
+
+    valid: list[dict[str, Any]] = []
+    all_binding_ids = sorted(by_binding)
+    for payload_binding_id in payload_bindings:
+        remaining = [item for item in all_binding_ids if item != payload_binding_id]
+        minimal_sets: list[frozenset[str]] = []
+        for size in range(0, len(remaining) + 1):
+            for extra in itertools.combinations(remaining, size):
+                binding_set = frozenset((payload_binding_id, *extra))
+                if any(previous < binding_set for previous in minimal_sets):
+                    continue
+                ordered = tuple(sorted(binding_set))
+                if not is_valid(ordered):
+                    continue
+                minimal_sets.append(binding_set)
+                combination, *_ = closure(ordered)
+                valid.append(
+                    {
+                        "carrier_binding": {
+                            "payload_binding_id": payload_binding_id,
+                            "routing_binding_ids": sorted(
+                                binding_set - {payload_binding_id}
+                            ),
+                        },
+                        "carrier_field_mappings": combination,
+                    }
                 )
-            )
-            read_logical = set().union(
-                *(
-                    set(item["logical_fields"])
-                    for item in combination
-                    if set(item["read_operations"]) & required_reads
-                )
-            )
-            list_logical = set().union(
-                *(
-                    set(item["logical_fields"])
-                    for item in combination
-                    if set(item["read_operations"]) & required_list_reads
-                )
-            )
-            if (
-                required_logical_fields <= logical
-                and required_logical_fields <= write_logical
-                and required_logical_fields <= read_logical
-                and required_routing_fields <= list_logical
-                and required_writes <= writes
-                and required_reads <= reads
-            ):
-                valid.append((index_set, payload_paths, list(combination)))
-    return [combination for _, _, combination in valid]
+    return sorted(
+        valid,
+        key=lambda item: json.dumps(item["carrier_binding"], sort_keys=True),
+    )
+
+
+def select_carrier_field_combinations(
+    resource: dict[str, Any],
+    required_logical_fields: set[str],
+    required_operation_groups: list[str],
+) -> list[list[dict[str, Any]]]:
+    """Compatibility projection of the semantic binding enumerator."""
+    return [
+        item["carrier_field_mappings"]
+        for item in select_carrier_bindings(
+            resource, required_logical_fields, required_operation_groups
+        )
+    ]
 
 
 def candidate_domains(
@@ -242,10 +298,10 @@ def match_one(
 
     for values in itertools.product(*(domains[role] for role in role_names)):
         mapping = dict(zip(role_names, values))
-        carrier_field_combinations = select_carrier_field_combinations(
+        carrier_bindings = select_carrier_bindings(
             resources[mapping["carrier"]], required_fields, required_groups
         )
-        if not carrier_field_combinations:
+        if not carrier_bindings:
             continue
         if not all(
             edge_satisfies(
@@ -257,9 +313,9 @@ def match_one(
             for source_role, target_role in topology["required_contains"]
         ):
             continue
-        for carrier_fields in carrier_field_combinations:
+        for binding in carrier_bindings:
             result = dict(mapping)
-            result["carrier_field_mappings"] = carrier_fields
+            result.update(binding)
             matches.append(result)
 
     return matches
@@ -317,7 +373,7 @@ def _candidate_identity(candidate: dict[str, Any]) -> dict[str, Any]:
     return {
         "topology": candidate["topology"],
         "role_mapping": candidate["role_mapping"],
-        "carrier_field_mappings": candidate["carrier_field_mappings"],
+        "carrier_binding": candidate["carrier_binding"],
     }
 
 
@@ -395,6 +451,7 @@ def enumerate_channel_candidates(
                 "topology": topology_name,
                 "topology_rank": topology_rank[topology_name],
                 "role_mapping": role_mapping,
+                "carrier_binding": mapping["carrier_binding"],
                 "carrier_field_mappings": mapping["carrier_field_mappings"],
                 "required_logical_fields": sorted(
                     template["required_carrier_fields"]
@@ -445,39 +502,55 @@ def match(
     data: dict[str, Any],
     templates: dict[str, Any],
     selected_topology: str | None = None,
+    selected_candidate_id: str | None = None,
 ) -> dict[str, Any]:
-    candidates = enumerate_topology_matches(data, templates)
-    if selected_topology is not None:
-        for candidate in candidates:
-            if candidate["topology"] == selected_topology:
-                return {
-                    **candidate,
-                    "blockers": [],
-                    "generated_by": "deterministic_topology_matcher",
-                }
-        return {
-            "topology": None,
-            "candidate_mappings": [],
-            "blockers": [
-                f"requested topology {selected_topology!r} is not structurally feasible"
-            ],
-            "generated_by": "deterministic_topology_matcher",
-        }
+    candidates = enumerate_channel_candidates(data, templates)
+    selected: dict[str, Any] | None = None
+    if selected_candidate_id is not None:
+        selected = next(
+            (
+                candidate
+                for candidate in candidates
+                if candidate["candidate_id"] == selected_candidate_id
+            ),
+            None,
+        )
+    elif selected_topology is not None:
+        selected = next(
+            (
+                candidate
+                for candidate in candidates
+                if candidate["topology"] == selected_topology
+            ),
+            None,
+        )
+    elif candidates:
+        selected = candidates[0]
 
-    if candidates:
-        candidate = candidates[0]
+    if selected is not None:
+        mapping = {
+            **selected["role_mapping"],
+            "carrier_binding": selected["carrier_binding"],
+            "carrier_field_mappings": selected["carrier_field_mappings"],
+        }
         return {
-            **candidate,
+            "topology": selected["topology"],
+            "selected_candidate_id": selected["candidate_id"],
+            "candidate_mappings": [mapping],
             "blockers": [],
             "generated_by": "deterministic_topology_matcher",
         }
 
+    requested = selected_candidate_id or selected_topology
     return {
         "topology": None,
+        "selected_candidate_id": None,
         "candidate_mappings": [],
         "blockers": [
-            "no topology satisfies the resource roles, contains edges, and Carrier "
-            "create/list/get/field mapping"
+            f"requested candidate/topology {requested!r} is not structurally feasible"
+            if requested is not None
+            else "no topology satisfies the resource roles, contains edges, and Carrier "
+            "create/list/get/binding closure"
         ],
         "generated_by": "deterministic_topology_matcher",
     }

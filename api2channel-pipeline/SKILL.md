@@ -100,7 +100,7 @@ Model Gen 在同一上下文中串行加载 API Acquisition、Resource Graph、T
 
 - 四个文件均存在；
 - Model Gen 返回 `status=pass`；
-- `api_info.analysis.discovery` 已记录 APIs.guru 查询、官网时效性复核和合法的唯一 contract source；
+- `api_match.analysis.discovery` 已记录 APIs.guru 查询、官网时效性复核和合法的唯一 contract source；
 - `api_match.json` 符合全量资源图契约：当前平台 API 版本的全部一等资源抽象和全部已验证直接 `contains` 关系均已保留，未按选中拓扑裁剪；
 - `communication_model.md` 已包含凭证取得后的程序化认证过程，Code Gen 不依赖 `auth_setup.md`；
 - `api_match.json.topology_match.topology` 非空且 `blockers=[]`；
@@ -108,9 +108,11 @@ Model Gen 在同一上下文中串行加载 API Acquisition、Resource Graph、T
 - `api_info.carrier_contract.capacity_selection` 证明已跨全部结构可行 topology 比较候选，`minimum_safe_raw_bytes=10240`、selected safe 不低于 10240 且为通过硬门禁候选中的最大值；secondary-only evidence 只能对应 `test_required_feasible` 和有界 probe obligation；
 - `api_info.temporal_contract` 显式声明全部平台时间字段的表示法、单位、时区、转换、顺序关系和 Oracle cases，或以非空理由声明 `not_applicable`；Model Gen 已运行 `validate_temporal_contract.py` 且退出码为 `0`；
 - `api_info.selected_apis.consumed_fields` 全部显式声明合法 `in` 来源（`response`/`path`/`query`/`header`/`request`/`derived`）；只有 `in: response` 使用 `data.*` 响应体指针，`in: path` 使用 operation path 中的 `{placeholder}`，`response_nesting` 标注 implicit 的字段不得声明 `in: response`；Model Gen 已运行 `validate_consumed_fields.py` 且退出码为 `0`；
-- 每个 `selected_apis.<operation>` 的 `required_scopes` 非空且被 `effective(auth.scopes)`
-  覆盖（`auth.scope_hierarchy` 向下闭包）；`auth.scope_coverage.status=covered` 且
-  `uncovered_operations=[]`；Model Gen 已运行 `validate_scope_coverage.py` 且退出码为 `0`；
+- `auth.scope_mode=required` 时，每个 selected operation 的非空 `required_scopes` 被
+  `effective(auth.scopes)` 覆盖且 `scope_coverage.status=covered`；
+  `auth.scope_mode=not_applicable` 时平台与 operation 级直接官方证据闭合、所有 scope
+  数组为空且 `scope_coverage.status=not_applicable`；两种模式均要求
+  `uncovered_operations=[]` 且 `validate_scope_coverage.py` 退出码为 `0`；
 - `feasibility_tier` 是 `proven_feasible` 或 `test_required_feasible`；
 - Model Gen 的最终 validator 退出码为 `0`。
 - Model Gen 已实际运行 topology validator 和 `validate_release_identity.py`；`api_info`、`api_match` 与模型首节中的 platform，以及 `api_info` 与模型中的 protocol/listener_name 均逐字一致。

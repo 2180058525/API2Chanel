@@ -37,10 +37,10 @@ Markdown 使用简体中文；官方字段名、endpoint、operation key 和产�
 
 | Phase | Agent 指导文件 | 核心职责 | 主要输出 |
 |---|---|---|---|
-| 1 | [`agents/api_acquisition_agent.md`](agents/api_acquisition_agent.md) | APIs.guru 发现、官网时效性复核、完整 API 证据与 operation 契约 | 创建 `api_info.json` |
-| 2 | [`agents/resource_graph_agent.md`](agents/resource_graph_agent.md) | 全量资源、角色属性和全部直接 `contains` 关系抽象 | 创建 `api_match.json` 基础图 |
-| 3 | [`agents/topology_model_agent.md`](agents/topology_model_agent.md) | 确定性拓扑匹配、实际 mapping 选择、通信模型与 runtime slice | 写 matcher 结果，创建 `communication_model.md`，更新 `api_info` runtime |
-| 4 | [`agents/credential_agent.md`](agents/credential_agent.md) | 凭证闭包、人工配置、运行时认证回写和最终严格审计 | 创建 `auth_setup.md`，更新模型认证章节与 `api_info` auth/feasibility |
+| 1 | [`agents/api_acquisition_agent.md`](agents/api_acquisition_agent.md) | APIs.guru 发现、官网时效性复核、完整 API 证据与 operation 契约 | 创建 `api_match.json` 的身份与 `analysis` |
+| 2 | [`agents/resource_graph_agent.md`](agents/resource_graph_agent.md) | 全量资源、角色属性和全部直接 `contains` 关系抽象 | 追加资源图与关系 |
+| 3 | [`agents/topology_model_agent.md`](agents/topology_model_agent.md) | 全候选拓扑匹配、八能力筛选、通信模型与 runtime slice | 写 `assessment/topology_match`，创建精简 `api_info.json` 与模型 |
+| 4 | [`agents/credential_agent.md`](agents/credential_agent.md) | 凭证闭包、人工配置、运行时认证回写和最终严格审计 | 创建 `auth_setup.md`，写完整审计与精简 feasibility |
 
 进入每个 Phase 前完整读取对应 Agent 文件。Agent 文件中的输入、写入边界、Gate、回退和禁止事项具有约束力。
 
@@ -71,19 +71,19 @@ Phase 0: INTAKE
 Phase 1: API ACQUISITION
   -> [api_acquisition_agent]
   -> local APIs.guru MCP -> official freshness verification -> source branch
-  -> api_info.json
+  -> api_match.json identity + analysis
   -> Gate A
 
 Phase 2: RESOURCE GRAPH
   -> [resource_graph_agent]
   -> complete resource inventory + all verified direct contains relations
-  -> api_match.json without topology_match
+  -> append resource_inventory + relations
   -> Gate G
 
 Phase 3: TOPOLOGY & MODEL
   -> [topology_model_agent]
   -> deterministic matcher -> candidate mapping -> materialized lifecycle
-  -> api_match.topology_match + communication_model.md + api_info runtime slice
+  -> api_match.assessment/topology_match + communication_model.md + compact api_info runtime slice
   -> Gate M
 
 Phase 4: CREDENTIAL & FINAL AUDIT
@@ -105,11 +105,11 @@ PUBLISHED or INFEASIBLE
 - Guru 命中但过时：使用官网契约并记录差异；
 - Guru 未命中或 MCP 不可用：直接使用官网契约并记录 fallback。
 
-输出 `api_info.json`，覆盖完整 endpoint/resource index、候选 operation 详细契约、认证原语和证据 URL。此时不得分配拓扑角色。
+创建 schema 3.1 的 `api_match.json`，在 `analysis` 中覆盖完整 endpoint/resource index、候选 operation 详细契约、认证原语和证据 URL，并预建空的 graph/assessment。此时不得创建 `api_info.json` 或分配拓扑角色。
 
 ### Phase 2：Resource Graph
 
-完整读取 `agents/resource_graph_agent.md`。只根据 `api_info.json` 建全量图：无角色资源保留为 `role_traits=[]`，同一资源可具有多角色，Carrier 和 contains 能力允许不完整。不得按预期拓扑裁剪资源或关系，不得写 `topology_match`。
+完整读取 `agents/resource_graph_agent.md`，先用 `project_phase_input.py --phase resource-graph` 取得所需切片。只根据 analysis 建全量图：无角色资源保留为 `role_traits=[]`，同一资源可具有多角色，Carrier 和 contains 能力允许不完整。每个 Carrier field 必须按语义 surface 写稳定 `binding_id`。不得按预期拓扑裁剪资源或关系，不得写 `topology_match`。
 
 ### Phase 3：Topology & Communication Model
 
@@ -117,18 +117,19 @@ PUBLISHED or INFEASIBLE
 
 ```powershell
 python scripts/match_topology.py <run_dir>/api_match.json
-python scripts/select_channel.py <run_dir>/api_match.json <run_dir>/api_info.json --write
+python scripts/project_phase_input.py <run_dir>/api_match.json --phase topology
+python scripts/select_channel.py <run_dir>/api_match.json --write
 python scripts/validate_api_match.py <run_dir>/api_match.json
 python scripts/validate_temporal_contract.py <run_dir>/api_info.json
 python scripts/validate_consumed_fields.py <run_dir>/api_info.json
 python scripts/validate_scope_coverage.py <run_dir>/api_info.json
 ```
 
-不得手改脚本结果。Matcher 必须为每个 `topology + role_mapping + carrier_binding` 生成稳定 `candidate_id`，枚举全部结构可行 topology 及其 payload-surface-distinct Carrier 字段组合，即使正文/media 组合是 metadata-only 组合的字段超集也不能裁掉；list 只需发现 stable ID 和 routing metadata，payload 可以经 bounded direct-get/download 从正文读取。Topology Model Agent 按 `eight-capability-selection.md` 为同一候选填写 Auth、Read、Write、Address、Persist、Enumerate、Capacity、Rate 的候选级证据和评估阈值，再由 `select_channel.py` 对全部候选 fail-closed 筛选；不得由 LLM 越过脚本直接选择 topology/mapping。选中结果必须由 `api_info.feasibility.selected_candidate_id` 精确引用。随后按 `framework-identity-and-recovery.md` 物化无 generation 的 Envelope、稳定 Watermark/运行时 AgentID 身份、Listener 重启后的持续 polling 恢复、分页、容量、ACK 和清理，并把使用的 API 收敛到 `api_info.json.selected_apis`。对每个物化 container/partition 还必须发布唯一 `creation_owner` 和有序 bootstrap；`listener_agent_direction_carrier` 固定为 Agent 创建 `agent_container` 与 `uplink_container`、Listener 通过轮询发现并验证它们后创建 `downlink_container`，禁止双方对同一角色执行 create-if-missing。
+不得手改脚本结果。Matcher 为每个 `topology + role_mapping + carrier_binding` 生成稳定 `candidate_id`。一个候选只选择一个闭合 payload `binding_id`，并附加满足 list-visible routing 的最小 binding；不改变 payload 编码/容量策略的字段超集不是候选。Topology Model Agent 只创建去重的 `capability_fact_catalog`，候选通过 `candidate_fact_refs` 复用 Auth、Read、Write、Address、Persist、Enumerate、Capacity、Rate 事实；禁止逐候选复制证据。`select_channel.py` 对全部候选 fail-closed 筛选并只物化精确选中候选的一个 mapping。Rate 阈值固定为 1 round trip/minute；官方未公开数值 quota 时标记 `test_required`，不能直接判为不可行，只有已知吞吐低于 1 才因 Rate 淘汰。随后创建 schema 1.6 的精简 `api_info.json`，物化 Envelope、稳定身份、分页、容量、ACK 和清理；下游不得读取候选档案。
 
 ### Phase 4：Credential & Authentication
 
-完整读取 `agents/credential_agent.md`。区分人工字段和 runtime-derived fields，证明零个或一个 credential set 同时支持 Listener 与 Agent，输出 `auth_setup.md`。
+完整读取 `agents/credential_agent.md`，先用 `project_phase_input.py --phase credential` 取得认证切片。区分人工字段和 runtime-derived fields，证明零个或一个 credential set 同时支持 Listener 与 Agent，输出 `auth_setup.md`；不得重新加载完整资源图和未选候选。
 
 针对 Google 平台服务，凭证方案优先选择由 operator 提供的 `client_id + client_secret + refresh_token`；只有官方接口明确不适用或用户另有要求时才选择其他方式，并写明原因。
 
@@ -152,27 +153,28 @@ scope 写入 `auth.scopes`，在 `auth.scope_hierarchy` 上做向下闭包后覆
 
 | 文件/字段 | Phase 1 | Phase 2 | Phase 3 | Phase 4 |
 |---|---|---|---|---|
-| `api_info.analysis` API 证据与 operation catalog | 创建/写入 | 只读 | 发现缺口时回退 | 仅补认证验证与 bootstrap |
-| `api_match` resource inventory/relations | 禁止 | 创建/写入 | 只读；错误时回退 | 只读 |
+| `api_match.analysis` API 证据、operation catalog 与 bootstrap | 创建/写入 | 只读 | 发现缺口时回退 | 只补认证验证与 bootstrap |
+| `api_match` resource inventory/relations | 预建空结构 | 创建/写入 | 只读；错误时回退 | 只读 |
+| `api_match.assessment` 候选证据、选择与完整审计 | 预建空结构 | 只读 | 写候选评估/选择与非认证审计 | 只补最终 strict audits |
 | `api_match.topology_match` | 禁止 | 禁止 | 仅 Matcher 写入 | 只读 |
-| `api_info.selected_apis` 与 runtime contracts | 预建空结构 | 只读 | 写入 | 只读或一致性修正后回退 Phase 3 |
-| `api_info.temporal_contract` | 建立官方字段格式/单位证据 | 禁止 | 收敛转换、顺序关系与 Oracle cases | 只读 |
+| `api_info.selected_apis` 与 runtime contracts | 不存在 | 禁止 | 创建/写入 | 只读或一致性修正后回退 Phase 3 |
+| `api_info.temporal_contract` | 不存在；证据写在 analysis | 禁止 | 收敛转换、顺序关系与 Oracle cases | 只读 |
 | `communication_model.md` | 禁止 | 禁止 | 创建并写非认证模型 | 只写认证章节及其直接引用 |
-| `api_info.auth`、`credential_model` | 只记录原语，不做方案 | 禁止 | 禁止 | 写入 |
+| `api_info.auth`、`credential_model` | 不存在；原语写在 analysis | 禁止 | 预建空结构 | 写入 |
 | `auth_setup.md` | 禁止 | 禁止 | 禁止 | 创建/写入 |
-| `api_info.feasibility` | 初始化 pending | 禁止 | 可写非认证 audit 草稿 | 最终写入 |
+| `api_info.feasibility` | 不存在 | 禁止 | 创建精简 pending/status 投影 | 写最终 status/tier/blockers 与 audit obligations 投影 |
 
 ## Gates
 
 ### Gate A：API 证据完整
 
 - MCP 查询或明确 fallback 已记录；
-- `directory_status` 与唯一 `contract_source` 合法；
+- `api_match.analysis.directory_status` 与唯一 `contract_source` 合法；
 - 官网完成当前版本和关键语义复核；
 - API 家族、版本、完整 endpoint index、资源候选和 operation 详细契约可追溯；
 - 每个候选 operation 已采集官方 OR 语义 `required_scopes`，或在官方明确无 scope 时记录
   `scope_requirement=not_applicable`、空列表与直接证据 URL；未知不能冒充不适用；
-  `analysis.authentication_primitives.scope_hierarchy` 覆盖边有官方证据且无环；
+  `api_match.analysis.authentication_primitives.scope_hierarchy` 覆盖边有官方证据且无环；
 - 每个时间字段都记录表示法、精确单位、时区、边界语义和官方证据；禁止只写无单位的 `timestamp`；
 - 不使用 `source_id/source_ids`，只保存直接 URL。
 
@@ -188,6 +190,8 @@ scope 写入 `auth.scopes`，在 `auth.scope_hierarchy` 上做向下闭包后覆
 - Matcher/validator 结果有效，或真实输出 `topology=null`；
 - `api_info.json` 已发布唯一 canonical `platform/protocol/listener_name`，模型首节标识表逐字相等，`validate_release_identity.py` 退出码为 `0`；
 - 实际 mapping 来自候选列表；
+- `evaluation_profile.minimum_round_trips_per_minute=1` 且 `allow_test_required=true`；数值
+  Rate quota 未公开时具有非空证据和 `bounded_backoff=true`，并标记为 `test_required`；
 - 每个物化资源角色都有唯一创建者与有序 bootstrap；`listener_agent_direction_carrier` 明确满足 Agent 创建 uplink、Listener 创建 downlink 的单写者约束；
 - runtime operation slice、Carrier classifier、pagination、capacity、Watermark/AgentID identity、ACK、Listener 重启恢复和 cleanup 已物化：Watermark 路径必须是已有框架注入，或 Listener 首次 Create 安全生成并通过私有 customData 恢复、在 Create/Edit 返回 `ListenerData.Watermark`，再由框架传递给 Agent；Envelope/marker 不含 `generation`；
 - `temporal_contract` 明确 request/response/state 时间字段的单位、转换公式、舍入/溢出策略、跨字段顺序关系和可执行 Oracle cases，且 `validate_temporal_contract.py` 退出码为 `0`；无时间字段时必须显式 `status=not_applicable` 并说明理由；
@@ -210,7 +214,7 @@ scope 写入 `auth.scopes`，在 `auth.scope_hierarchy` 上做向下闭包后覆
 - hard audits 全部 matched，conditional unknown 有 bounded test obligation；
 - 最终 Validator 退出码为 0，四产物交叉一致。
 
-新 `api_match.json` 使用 schema `2.1`；`api_info.json` 使用 schema `1.5`。
+新 `api_match.json` 使用 schema `3.1`；`api_info.json` 使用 schema `1.6`。Code Gen 与 Mocking 仍只消费 `communication_model.md` 与精简 `api_info.json`，不得读取或要求复制 `api_match` 的研究/候选证据。
 
 ## 核心可行性不变量
 
@@ -219,13 +223,17 @@ scope 写入 `auth.scopes`，在 `auth.scope_hierarchy` 上做向下闭包后覆
 - 完整 pagination，不猜 page size；
 - 时间值禁止靠字段名或位数隐式猜单位；平台返回单位、内部持久单位、请求单位及其转换必须逐项声明，所有 start/end、min/max、created/expires 关系必须在统一单位与时区下验证后再发请求；
 - capacity-derived chunking，不硬编码任意分片；单 Carrier 安全原始容量至少 10240 字节，满足其他硬条件后优先选择容量更大的正文/media/blob surface；
+- Rate 吞吐率只在官方事实或可复核实测明确证明 sustainable throughput 严格低于
+  1 round trip/minute 时作为 Rate 硬阻断；官方未公开数值限制本身必须进入
+  `test_required`，不得冒充不可行；
 - 先正向识别 Carrier 候选，再严格校验；非候选零副作用；
 - 在当前 Listener 进程内完成验证、上层交付和 in-memory delivery record 后才能 ACK；
 - 物理 ACK 失败时保留有界的本次进程 cleanup intent；
 - Listener/服务器重启不改变仍在运行 Agent 的身份；Agent 持续 poll/heartbeat，Listener 以稳定 Watermark 与运行时 AgentID 在下一次有效请求上恢复运行态。Agent 进程重启生成新的 AgentID，平台范围与旧 AgentID 严格隔离；
 - cleanup 只作用于正匹配的协议资源；
 - 每个物化 container/partition 只能有一个创建方；最终一致性只能由创建方保存返回 ID、direct-get 与有界 visibility wait 收敛，不能由另一方再次 create 收敛；
-- 只有缺少 primitive、限制矛盾、scope 不安全、failure mode 无界或 mandatory test 失败时才判定 infeasible。
+- 只有缺少 primitive、限制矛盾、scope 不安全、failure mode 无界、mandatory test 失败，
+  或已明确证明 Rate 吞吐率低于 1 round trip/minute 时才判定 infeasible。
 - 授权范围必须闭合：`required` 模式下全部 selected operations 的 `required_scopes` 被
   `effective(auth.scopes)` 覆盖；`not_applicable` 模式下必须由当前官方认证文档逐层证明
   平台与所选 operation 均不使用 scope。未知关系不得假设覆盖或不适用。

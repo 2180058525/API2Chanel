@@ -32,7 +32,6 @@ def cmd_standalone(args: argparse.Namespace) -> int:
         skip_connector=args.skip_connector,
         generate_agent=args.generate_agent,
         agent_config_path=args.agent_config,
-        listener_watermark=args.listener_watermark,
         agent_watermark=args.agent_watermark,
         agent_plugin=args.agent_plugin,
         agent_module_dir=args.agent_module_dir,
@@ -249,7 +248,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     standalone.add_argument("--agent-config", type=Path, help="JSON overrides for agent generation")
-    standalone.add_argument("--listener-watermark", default="a1b2c3d4", help="8 hex chars used in the generated listener transport profile")
     standalone.add_argument("--agent-watermark", default="be4c0149", help="8 hex chars used as beacon agent watermark")
     standalone.add_argument("--agent-plugin", type=Path, help=argparse.SUPPRESS)
     standalone.add_argument("--agent-module-dir", type=Path, help=argparse.SUPPRESS)

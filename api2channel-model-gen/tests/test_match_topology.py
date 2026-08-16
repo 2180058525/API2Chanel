@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from match_topology import (
     build_candidate_document,
     enumerate_topology_matches,
@@ -25,18 +25,21 @@ class CarrierFieldSelectionTests(unittest.TestCase):
             },
             "carrier_fields": [
                 {
+                    "binding_id": "metadata",
                     "path": "appProperties.envelope",
                     "logical_fields": ["payload", "agent_id", "direction"],
                     "write_operations": ["create_file"],
                     "read_operations": ["list_files", "download_file"],
                 },
                 {
+                    "binding_id": "media_body",
                     "path": "$request.media_body",
                     "logical_fields": ["payload"],
                     "write_operations": ["create_file"],
                     "read_operations": [],
                 },
                 {
+                    "binding_id": "media_body",
                     "path": "$response.media_body",
                     "logical_fields": ["payload"],
                     "write_operations": [],
@@ -78,6 +81,87 @@ class CarrierFieldSelectionTests(unittest.TestCase):
         )
         self.assertEqual(combinations, [])
 
+    def test_semantic_bindings_do_not_expand_to_field_power_set(self) -> None:
+        resource = {
+            "stable_id": True,
+            "operations": ["create", "list", "get"],
+            "carrier_operations": {
+                "create": ["create"], "list": ["list"], "get": ["get"]
+            },
+            "carrier_fields": [],
+        }
+        for binding_id in ("summary", "description"):
+            resource["carrier_fields"].extend(
+                [
+                    {
+                        "binding_id": binding_id,
+                        "path": f"request.{binding_id}",
+                        "logical_fields": ["payload"],
+                        "write_operations": ["create"],
+                        "read_operations": [],
+                    },
+                    {
+                        "binding_id": binding_id,
+                        "path": f"response.{binding_id}",
+                        "logical_fields": ["payload"],
+                        "write_operations": [],
+                        "read_operations": ["get"],
+                    },
+                ]
+            )
+        resource["carrier_fields"].extend(
+            [
+                {
+                    "binding_id": "routing",
+                    "path": "request.routing",
+                    "logical_fields": ["payload", "agent_id", "direction"],
+                    "write_operations": ["create"],
+                    "read_operations": [],
+                },
+                {
+                    "binding_id": "routing",
+                    "path": "response.routing",
+                    "logical_fields": ["payload", "agent_id", "direction"],
+                    "write_operations": [],
+                    "read_operations": ["get"],
+                },
+                {
+                    "binding_id": "routing",
+                    "path": "items[].routing",
+                    "logical_fields": ["agent_id", "direction"],
+                    "write_operations": [],
+                    "read_operations": ["list"],
+                },
+            ]
+        )
+
+        from match_topology import select_carrier_bindings
+
+        bindings = select_carrier_bindings(
+            resource,
+            {"payload", "agent_id", "direction"},
+            ["create", "list", "get"],
+        )
+        identities = {json.dumps(item["carrier_binding"], sort_keys=True) for item in bindings}
+        self.assertEqual(len(bindings), 3)
+        self.assertEqual(
+            identities,
+            {
+                json.dumps(
+                    {"payload_binding_id": "summary", "routing_binding_ids": ["routing"]},
+                    sort_keys=True,
+                ),
+                json.dumps(
+                    {"payload_binding_id": "description", "routing_binding_ids": ["routing"]},
+                    sort_keys=True,
+                ),
+                json.dumps(
+                    {"payload_binding_id": "routing", "routing_binding_ids": []},
+                    sort_keys=True,
+                ),
+            },
+        )
+
     def test_capacity_phase_can_select_a_non_first_topology(self) -> None:
         resource = self._resource()
         resource.update(
@@ -87,7 +171,7 @@ class CarrierFieldSelectionTests(unittest.TestCase):
             }
         )
         data = {
-            "schema_version": "2.1",
+            "schema_version": "3.1",
             "platform": "synthetic",
             "resource_inventory": [resource],
             "relations": [
@@ -121,7 +205,7 @@ class CarrierFieldSelectionTests(unittest.TestCase):
             }
         )
         data = {
-            "schema_version": "2.1",
+            "schema_version": "3.1",
             "platform": "synthetic",
             "resource_inventory": [resource],
             "relations": [
@@ -152,6 +236,13 @@ class CarrierFieldSelectionTests(unittest.TestCase):
         self.assertEqual(
             len({item["candidate_id"] for item in first["candidates"]}),
             first["candidate_count"],
+        )
+        self.assertEqual(
+            {
+                item["carrier_binding"]["payload_binding_id"]
+                for item in first["candidates"]
+            },
+            {"metadata", "media_body"},
         )
 
 

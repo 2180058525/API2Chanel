@@ -41,6 +41,7 @@
 - 保持 Adaptix 加密边界：
   - `SetProfile(..., beat, beatSize)` 收到的 beat 已经由 agent core 使用 listener `encrypt_key` 做 RC4 加密；connector 只能复制并做传输编码，不能再次加密、不能解密、不能从 `beat[4:8]` 读真实 `AgentID`。
   - 框架会在 `SetProfile` 前调用 `Connector::SetAgent(g_Agent)`。新 connector 必须通过 `this->agent->info->agent_id` 读取真实 agent id，并格式化为 8 位十六进制；不要从 encrypted beat 解析。
+  - 新协议的 Listener Watermark 也不在 `ProfileGeneric.data`：服务端把它打包为公共 listener type，Agent 解包至 `this->agent->config->listener_type`。`SetProfile` 必须把该值格式化为 8 位小写十六进制的 `listener_id`；不要从 JSON、operator 配置或 beat 读取。
   - listener 是唯一解密 hello/registration beat 的一方：传输解码后使用 listener `encrypt_key` RC4 解密，再解析 `agentType + AgentID + extraBeat`。
   - listener 传输经过 session-key 加密的 task/result 字节，不解密或重新加密它们。
   - agent connector 只在 `Exchange` 中对非空 result/task 使用 `sessionKey` RC4：发送 result 前加密，接收 task 后解密。
@@ -51,14 +52,14 @@
 - **文件对象按已物化 topology 建目录**：只有 `selected_topology` 为
   `listener_agent_direction_carrier`，且目标 File/Object API 确实物化了 per-Agent/
   per-direction container 时，才生成 Listener-name root → AgentID → `uplink`/
-  `downlink`，以 valid clienthello 确认上线，并让双方只 poll 自己的方向目录。其他
+  `downlink`，以 valid poll 确认运行态，并让双方只 poll 自己的方向目录。其他
   topology 严格按 `role_bindings` 与 `encoded_fields` 实现，禁止强行套用 GDrive
   层级。具体状态、API与Agent实现分别遵循 `06_listener_transport_state.md`、
   `07_listener_api_client.md`、`10_agent_connector_header.md` 和
   `12_agent_transport_http_api.md`。
 - **物化资源采用单创建者**：每个 container/partition 必须逐角色服从模型中的
-  `creation_owner`。四层拓扑固定由 Agent 创建 agent/uplink 并发布 clienthello，Listener
-  验证后创建 downlink/serverhello；Listener 禁止创建 uplink，Connector 禁止创建
+  `creation_owner`。四层拓扑固定由 Agent 创建 agent/uplink 并持续 poll，Listener
+  验证后创建 downlink；Listener 禁止创建 uplink，Connector 禁止创建
   downlink。最终一致性只允许发现重试，不允许对端补建同名资源。
 - **支持时优先resumable upload**：应用层逻辑分片不替代HTTP upload session；实现session URI、offset/range、progress/status probe、retry、expiry与finalize。具体实现遵循`07_listener_api_client.md`和`12_agent_transport_http_api.md`。
 - **Agent大分片落盘重组**：每个raw chunk独立Base64，Agent收到后立即decode并按64位偏移写temp file；不得把全部encoded/decoded parts常驻内存。参见`16_chunking_and_reassembly.md`。

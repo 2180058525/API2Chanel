@@ -51,7 +51,7 @@ helper 都不是可复用 pattern。即使同 topology 示例包含这些实现�
 `16_chunking_and_reassembly.md` 的当前规则覆盖；只保留其 topology、状态流和 Adaptix
 interface 形状参考价值。
 
-旧案例也可能让两端都 create 同一方向 container。该行为不是可复用 pattern。对 `listener_agent_direction_carrier`，无条件以当前单写者契约覆盖示例：Agent 创建 agent/uplink，Listener 验证 clienthello 后创建 downlink；禁止复制 Connector 创建 downlink 或 Listener 创建 uplink 的路径。
+旧案例也可能让两端都 create 同一方向 container。该行为不是可复用 pattern。对 `listener_agent_direction_carrier`，无条件以当前单写者契约覆盖示例：Agent 创建 agent/uplink，Listener 验证有效 poll 后创建 downlink；禁止复制 Connector 创建 downlink 或 Listener 创建 uplink 的路径。旧参考实现中的 generation/hello 代码是历史样例，不得复制到新生成代码。
 
 ## 选择流程
 

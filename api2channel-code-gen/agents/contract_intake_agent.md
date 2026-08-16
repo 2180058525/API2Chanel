@@ -23,8 +23,8 @@
 4. 从 `temporal_contract` 建立时间字段表：平台原生表示/单位、持久单位、请求单位、确定性转换、舍入/溢出、默认边界和统一单位/时区后的关系；将每个 Oracle case 绑定到 variant/check。
 5. 建立字段映射：Envelope 字段到平台 writable/readable field 或 raw/media body 的双向路径、类型、编码和 nullable 规则；逐字提取 `capacity_selection.selected_payload_binding`，不得从候选中另选更易实现的小字段。
 6. 建立认证计划：operator fields、acquisition groups、token exchange/injection/refresh、runtime-derived IDs、持久状态和 terminal failure。
-7. 建立生命周期计划：create/start、handshake、heartbeat、task/result、file、ACK、cleanup、restart recovery。
-8. 建立九类 durable state 与 transition 表。
+7. 建立生命周期计划：create/start、`framework_identity_contract` Watermark 路径、Agent 运行时身份、poll/heartbeat、task/result、file、ACK、cleanup、Listener 重启后的自动恢复。确认 Watermark 为已有框架注入，或 Listener Create-owned 的安全生成→私有 customData 保存/恢复→Create/Edit `ListenerData.Watermark` 返回；Agent 只从 `listener_type` 消费。Listener 重启不改变运行中 Agent 身份，Agent 进程重启产生新的 AgentID。
+8. 建立当前 Listener 生命周期内的状态与 transition 表；不得把 Listener 重启恢复列为生成前提。
 9. 建立编译期 Mock endpoint switch 与全部 `test_required` 可观察点。
 
 ## 阻断条件
@@ -40,6 +40,7 @@
 - `capacity_selection.minimum_safe_raw_bytes != 10240`、`selected_safe_raw_payload_bytes < 10240`、没有比较全部候选，或 selected binding 与模型字段/API operation 不一致；
 - 人工字段与 runtime-derived 字段冲突；
 - Listener 与 Connector 需要不同 credential set；
+- `framework_identity_contract` 缺失、Watermark format/路径不闭合，或 Create-owned 路径没有 customData 恢复及 Create/Edit 返回事实；
 - 命名含模板占位符，或模型/API 文件指向不同平台版本；
 - 任何生成必需事实只写在 `api_match.json` 或 `auth_setup.md`。
 
@@ -47,4 +48,4 @@ Unknown 只有在 `api_info` 明确给出 bounded mitigation、variant、driver�
 
 ## Gate P 交接
 
-向 Listener Generation 流程交接简短的计划摘要：逐字引用的规范 `platform/protocol/listener_name`、由 `listener_name` 唯一派生的 Connector 类/文件名、拓扑、资源 binding、operation keys、credential fields、runtime IDs、durable stores 和 blocker。详细事实仍以两个输入文件为准，不创建额外 handoff 文件。
+向 Listener Generation 流程交接简短的计划摘要：逐字引用的规范 `platform/protocol/listener_name`、由 `listener_name` 唯一派生的 Connector 类/文件名、拓扑、资源 binding、operation keys、credential fields、Watermark/AgentID provenance、当前 Listener 生命周期状态与重启恢复规则和 blocker。详细事实仍以两个输入文件为准，不创建额外 handoff 文件。

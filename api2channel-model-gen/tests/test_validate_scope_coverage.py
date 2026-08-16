@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).with_name("validate_scope_coverage.py")
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "validate_scope_coverage.py"
 
 
 def run_validator(data: dict) -> tuple[int, dict]:

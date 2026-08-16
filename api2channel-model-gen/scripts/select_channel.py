@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Evaluate and deterministically select one channel from all topology candidates.
 
-Algorithm 2 consumes Algorithm 1's exact candidates and candidate-scoped
-evidence from ``api_info.feasibility.candidate_capability_evidence``.  It checks
+Algorithm 2 consumes Algorithm 1's exact candidates plus a deduplicated fact
+catalog and per-candidate fact references from ``api_match.assessment``.  It checks
 the eight-dimensional profile ``Auth, Read, Write, Address, Persist,
 Enumerate, Capacity, Rate`` for every candidate before applying a stable
 selection order.
@@ -45,6 +45,7 @@ DIMENSIONS = (
     "Rate",
 )
 DEFAULT_MINIMUM_SAFE_RAW_BYTES = 10240
+DEFAULT_MINIMUM_ROUND_TRIPS_PER_MINUTE = 1.0
 PROVEN_CAPACITY_EVIDENCE = {
     "official_exact_limit",
     "official_lower_bound",
@@ -73,6 +74,11 @@ def finite_number(value: Any) -> float | None:
 def positive_number(value: Any) -> float | None:
     number = finite_number(value)
     return number if number is not None and number > 0 else None
+
+
+def nonnegative_number(value: Any) -> float | None:
+    number = finite_number(value)
+    return number if number is not None and number >= 0 else None
 
 
 def evidence_items(block: dict[str, Any]) -> list[Any]:
@@ -349,7 +355,7 @@ def calculate_rate(block: dict[str, Any]) -> tuple[float | None, list[str]]:
         blockers.append("reserve_ratio must be in (0, 1]")
         return None, blockers
 
-    global_limit = positive_number(block.get("limit_calls_per_minute"))
+    global_limit = nonnegative_number(block.get("limit_calls_per_minute"))
     global_cost = positive_number(block.get("worst_case_calls_per_round_trip"))
     throughput_bounds: list[float] = []
     if global_limit is not None or global_cost is not None:
@@ -371,34 +377,36 @@ def calculate_rate(block: dict[str, Any]) -> tuple[float | None, list[str]]:
                     blockers.append(f"invalid round-trip call cost for {operation}")
                     continue
                 total_cost += cost
-                limit = positive_number(limits.get(operation))
+                limit = nonnegative_number(limits.get(operation))
                 if limit is not None:
                     throughput_bounds.append(limit * reserve_ratio / cost)
                 elif "*" not in limits:
                     blockers.append(f"missing rate limit for {operation}")
-            shared_limit = positive_number(limits.get("*"))
+            shared_limit = nonnegative_number(limits.get("*"))
             if shared_limit is not None and total_cost > 0:
                 throughput_bounds.append(shared_limit * reserve_ratio / total_cost)
 
-    if not throughput_bounds and not blockers:
-        blockers.append("no rate limit and worst-case call-cost model is provided")
     return (min(throughput_bounds) if throughput_bounds else None), blockers
 
 
 def evaluate_rate(block: dict[str, Any], profile: dict[str, Any]) -> dict[str, Any]:
-    checked = ["rate_limit", "worst_case_calls_per_round_trip", "reserve_ratio"]
+    checked = [
+        "rate_limit",
+        "worst_case_calls_per_round_trip",
+        "reserve_ratio",
+        "bounded_backoff",
+    ]
     evidence = evidence_items(block)
     throughput, blockers = calculate_rate(block)
-    minimum = profile.get("minimum_round_trips_per_minute")
+    minimum = profile["minimum_round_trips_per_minute"]
     metrics = {
         "sustainable_round_trips_per_minute": throughput,
         "minimum_round_trips_per_minute": minimum,
     }
-    if minimum is None:
-        blockers.append("evaluation profile lacks minimum_round_trips_per_minute")
-    elif throughput is not None and throughput < minimum:
+    below_minimum = throughput is not None and throughput < minimum
+    if below_minimum:
         blockers.append(
-            f"sustainable rate {throughput:g} is below {minimum:g} round trips/minute"
+            f"sustainable rate {throughput:g} is below {minimum:g} round trip/minute"
         )
     if block.get("bounded_backoff") is False:
         blockers.append("bounded_backoff=false")
@@ -407,28 +415,24 @@ def evaluate_rate(block: dict[str, Any], profile: dict[str, Any]) -> dict[str, A
     if not evidence:
         blockers.append("rate evidence is missing")
 
-    if any(
-        item.startswith("sustainable rate") or item == "bounded_backoff=false"
-        for item in blockers
-    ):
+    if below_minimum or "bounded_backoff=false" in blockers:
         status = "unmatched"
     elif blockers:
         status = "unknown"
+    elif throughput is None:
+        status = "test_required"
     else:
         status = "matched"
     return result(status, checked, blockers, evidence, metrics)
 
 
-def normalize_profile(api_info: dict[str, Any], supplied: dict[str, Any] | None) -> dict[str, Any]:
-    feasibility = api_info.get("feasibility", {})
-    analysis = api_info.get("analysis", {})
+def normalize_profile(api_match: dict[str, Any], supplied: dict[str, Any] | None) -> dict[str, Any]:
+    assessment = api_match.get("assessment", {})
     embedded = (
-        feasibility.get("evaluation_profile", {})
-        if isinstance(feasibility, dict)
+        assessment.get("evaluation_profile", {})
+        if isinstance(assessment, dict)
         else {}
     )
-    if not embedded and isinstance(analysis, dict):
-        embedded = analysis.get("evaluation_profile", {})
     raw = supplied if supplied is not None else embedded
     if not isinstance(raw, dict):
         raise ValueError("evaluation profile must be an object")
@@ -437,8 +441,15 @@ def normalize_profile(api_info: dict[str, Any], supplied: dict[str, Any] | None)
     )
     if minimum_bytes is None:
         raise ValueError("minimum_safe_raw_bytes must be positive")
-    minimum_rate = positive_number(raw.get("minimum_round_trips_per_minute"))
-    allow_test_required = raw.get("allow_test_required", False)
+    minimum_rate = positive_number(
+        raw.get(
+            "minimum_round_trips_per_minute",
+            DEFAULT_MINIMUM_ROUND_TRIPS_PER_MINUTE,
+        )
+    )
+    if minimum_rate != DEFAULT_MINIMUM_ROUND_TRIPS_PER_MINUTE:
+        raise ValueError("minimum_round_trips_per_minute must be exactly 1")
+    allow_test_required = raw.get("allow_test_required", True)
     if not isinstance(allow_test_required, bool):
         raise ValueError("allow_test_required must be boolean")
     return {
@@ -448,17 +459,39 @@ def normalize_profile(api_info: dict[str, Any], supplied: dict[str, Any] | None)
     }
 
 
-def candidate_evidence(api_info: dict[str, Any]) -> dict[str, Any]:
-    feasibility = api_info.get("feasibility", {})
-    if isinstance(feasibility, dict):
-        value = feasibility.get("candidate_capability_evidence")
-        if isinstance(value, dict):
-            return value
-    analysis = api_info.get("analysis", {})
-    if not isinstance(analysis, dict):
+def candidate_evidence(api_match: dict[str, Any]) -> dict[str, Any]:
+    assessment = api_match.get("assessment", {})
+    if not isinstance(assessment, dict):
         return {}
-    value = analysis.get("candidate_capability_evidence", {})
-    return value if isinstance(value, dict) else {}
+    catalog = assessment.get("capability_fact_catalog", {})
+    candidate_refs = assessment.get("candidate_fact_refs", {})
+    if not isinstance(catalog, dict) or not isinstance(candidate_refs, dict):
+        return {}
+
+    result: dict[str, dict[str, Any]] = {}
+    for candidate_id, refs in candidate_refs.items():
+        if not isinstance(candidate_id, str) or not isinstance(refs, list):
+            raise ValueError("candidate_fact_refs must map candidate IDs to fact-ID arrays")
+        dimensions: dict[str, Any] = {}
+        for fact_id in refs:
+            if not isinstance(fact_id, str) or fact_id not in catalog:
+                raise ValueError(f"candidate {candidate_id} references unknown fact {fact_id!r}")
+            fact = catalog[fact_id]
+            if not isinstance(fact, dict):
+                raise ValueError(f"capability fact {fact_id} must be an object")
+            dimension = fact.get("capability")
+            value = fact.get("value")
+            if dimension not in DIMENSIONS or not isinstance(value, dict):
+                raise ValueError(
+                    f"capability fact {fact_id} must define capability and object value"
+                )
+            if dimension in dimensions:
+                raise ValueError(
+                    f"candidate {candidate_id} references multiple {dimension} facts"
+                )
+            dimensions[dimension] = value
+        result[candidate_id] = dimensions
+    return result
 
 
 def evaluate_candidate(
@@ -527,8 +560,30 @@ def ranking_key(
     )
 
 
+def compact_evaluation(evaluation: dict[str, Any]) -> dict[str, Any]:
+    """Keep selection facts without duplicating candidates or evidence catalogs."""
+    capabilities: dict[str, Any] = {}
+    for name in DIMENSIONS:
+        source = evaluation["capabilities"][name]
+        item: dict[str, Any] = {
+            "status": source["status"],
+            "blockers": source.get("blockers", []),
+        }
+        if source.get("metrics"):
+            item["metrics"] = source["metrics"]
+        capabilities[name] = item
+    return {
+        "candidate_id": evaluation["candidate_id"],
+        "topology": evaluation["topology"],
+        "capabilities": capabilities,
+        "capability_vector": evaluation["capability_vector"],
+        "eligible": evaluation["eligible"],
+        "blockers": evaluation["blockers"],
+    }
+
+
 def select(
-    candidate_document: dict[str, Any], api_info: dict[str, Any], profile: dict[str, Any]
+    candidate_document: dict[str, Any], api_match: dict[str, Any], profile: dict[str, Any]
 ) -> dict[str, Any]:
     candidates = candidate_document.get("candidates")
     if not isinstance(candidates, list):
@@ -544,7 +599,7 @@ def select(
             raise ValueError(f"candidate content does not match {identifier}")
         candidates_by_id[identifier] = candidate
 
-    all_evidence = candidate_evidence(api_info)
+    all_evidence = candidate_evidence(api_match)
     evaluations = [
         evaluate_candidate(candidate, all_evidence, profile) for candidate in candidates
     ]
@@ -562,7 +617,7 @@ def select(
             "all_8_capabilities_then_fewer_test_required_then_max_capacity_then_"
             "max_rate_then_min_calls_then_min_objects_then_topology_rank_then_candidate_id"
         ),
-        "evaluations": evaluations,
+        "evaluations": [compact_evaluation(item) for item in evaluations],
         "blockers": []
         if selected
         else ["no candidate satisfies the eight-capability evaluation profile"],
@@ -584,35 +639,40 @@ def load_candidate_document(
 
 def write_selection(
     api_match_path: Path,
-    api_info_path: Path,
     api_match: dict[str, Any],
-    api_info: dict[str, Any],
     templates: dict[str, Any],
     report: dict[str, Any],
 ) -> None:
     selected_id = report["selected_candidate_id"]
     selected_topology = report["selected_topology"]
-    if not selected_id or not selected_topology:
-        raise ValueError("cannot --write because no candidate is eligible")
-
-    topology_match = match(api_match, templates, selected_topology)
+    if selected_id and selected_topology:
+        topology_match = match(
+            api_match,
+            templates,
+            selected_topology=selected_topology,
+            selected_candidate_id=selected_id,
+        )
+    else:
+        topology_match = {
+            "topology": None,
+            "selected_candidate_id": None,
+            "candidate_mappings": [],
+            "blockers": report["blockers"],
+            "generated_by": "deterministic_topology_matcher",
+        }
     output_match = {field: api_match[field] for field in BASE_FIELDS}
     output_match[GENERATED_FIELD] = topology_match
 
-    feasibility = api_info.get("feasibility")
-    if not isinstance(feasibility, dict):
-        feasibility = {}
-        api_info["feasibility"] = feasibility
-    feasibility["candidate_selection"] = report
-    feasibility["selected_candidate_id"] = selected_id
-    feasibility["selected_topology"] = selected_topology
+    assessment = output_match.get("assessment")
+    if not isinstance(assessment, dict):
+        assessment = {}
+        output_match["assessment"] = assessment
+    assessment["candidate_selection"] = report
+    assessment["selected_candidate_id"] = selected_id
+    assessment["selected_topology"] = selected_topology
 
     api_match_path.write_text(
         json.dumps(output_match, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    api_info_path.write_text(
-        json.dumps(api_info, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
 
@@ -620,7 +680,6 @@ def write_selection(
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("api_match", type=Path, help="Path to api_match.json")
-    parser.add_argument("api_info", type=Path, help="Path to api_info.json")
     parser.add_argument(
         "--templates",
         type=Path,
@@ -638,20 +697,17 @@ def main() -> int:
     parser.add_argument(
         "--write",
         action="store_true",
-        help="write selected topology to api_match and exact selection report to api_info",
+        help="write selected topology and exact selection report to api_match",
     )
     args = parser.parse_args()
 
     try:
         api_match = load_object(args.api_match)
-        api_info = load_object(args.api_info)
         templates = load_object(args.templates)
-        if api_match.get("platform") != api_info.get("platform"):
-            raise ValueError("api_match.platform and api_info.platform differ")
         supplied_profile = load_object(args.profile) if args.profile else None
-        profile = normalize_profile(api_info, supplied_profile)
+        profile = normalize_profile(api_match, supplied_profile)
         candidates = load_candidate_document(args.candidates, api_match, templates)
-        report = select(candidates, api_info, profile)
+        report = select(candidates, api_match, profile)
         rendered = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
         if args.output:
             args.output.write_text(rendered, encoding="utf-8")
@@ -660,9 +716,7 @@ def main() -> int:
         if args.write:
             write_selection(
                 args.api_match,
-                args.api_info,
                 api_match,
-                api_info,
                 templates,
                 report,
             )

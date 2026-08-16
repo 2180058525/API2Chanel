@@ -89,6 +89,27 @@ type FakeTeamserver struct {
 	MultipartFailure string
 }
 
+func publishAgentBuildProgress(path string, stage string, buildErr error) {
+	if path == "" {
+		return
+	}
+	progress := map[string]any{"stage": stage}
+	if buildErr != nil {
+		progress["error"] = buildErr.Error()
+	}
+	data, err := json.Marshal(progress)
+	if err != nil {
+		return
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err = os.WriteFile(tmp, data, 0o600); err == nil {
+		_ = os.Rename(tmp, path)
+	}
+}
+
 func NewFakeTeamserver(hosted []byte) *FakeTeamserver {
 	return &FakeTeamserver{
 		Agents:       map[string]adaptix.AgentData{},
@@ -765,10 +786,10 @@ func main() {
 	multipartMultichunkBytes := flag.Int("multipart-multichunk-bytes", 0, "second fixture size that must cross the generated connector chunk boundary")
 	buildAgent := flag.Bool("build-agent", false, "build a Windows agent after listener.Start() using this listener profile")
 	agentConfigPath := flag.String("agent-config", "", "agent config JSON used with -build-agent")
-	listenerWatermark := flag.String("listener-watermark", "a1b2c3d4", "listener watermark hex for the generated transport profile")
 	agentWatermark := flag.String("agent-watermark", "be4c0149", "beacon agent watermark")
 	agentOutputDir := flag.String("agent-output-dir", "", "directory for the generated Windows agent")
 	agentResultOut := flag.String("agent-result-out", "", "write agent build result JSON as soon as the payload is ready")
+	agentProgressOut := flag.String("agent-progress-out", "", "write the current agent build stage for E2E diagnostics")
 	flag.Parse()
 
 	if *pluginPath == "" || *moduleDir == "" || *listenerDir == "" {
@@ -916,24 +937,29 @@ func main() {
 
 		if *startListener {
 			if *buildAgent {
+				publishAgentBuildProgress(*agentProgressOut, "generate_profiles", nil)
 				buildProfile := adaptix.BuildProfile{
 					BuilderId:   "standalone",
 					AgentConfig: string(mustRead(*agentConfigPath)),
 					ListenerProfiles: []adaptix.TransportProfile{{
-						Watermark: *listenerWatermark,
+						Watermark: listenerData.Watermark,
 						Profile:   profile,
 					}},
 				}
 				agentProfiles, err := ts.AgentPlugin.GenerateProfiles(buildProfile)
 				if err != nil {
+					publishAgentBuildProgress(*agentProgressOut, "generate_profiles", err)
 					fmt.Fprintln(os.Stderr, "GenerateProfiles:", err)
 					os.Exit(1)
 				}
+				publishAgentBuildProgress(*agentProgressOut, "build_payload", nil)
 				payload, filename, err := ts.AgentPlugin.BuildPayload(buildProfile, agentProfiles)
 				if err != nil {
+					publishAgentBuildProgress(*agentProgressOut, "build_payload", err)
 					fmt.Fprintln(os.Stderr, "BuildPayload:", err)
 					os.Exit(1)
 				}
+				publishAgentBuildProgress(*agentProgressOut, "write_payload", nil)
 				if err := os.MkdirAll(*agentOutputDir, 0o755); err != nil {
 					fmt.Fprintln(os.Stderr, "mkdir agent output:", err)
 					os.Exit(1)
@@ -952,6 +978,8 @@ func main() {
 					"listener_started":    true,
 					"profile_obtained_after_start": true,
 					"profile_source":      "running_listener_instance",
+					"listener_watermark":  listenerData.Watermark,
+					"watermark_source":    "listener_create_result",
 				}
 				result["agent_build"] = agentBuild
 				readyBytes, err := json.MarshalIndent(agentBuild, "", "  ")
@@ -1355,7 +1383,6 @@ def run_listener_harness(
     multipart_multichunk_bytes: int = 0,
     build_agent: bool = False,
     agent_config: Path | None = None,
-    listener_watermark: str = "a1b2c3d4",
     agent_watermark: str = "be4c0149",
 ) -> dict[str, Any]:
     harness_dir = work_dir / "harness"
@@ -1409,29 +1436,31 @@ def run_listener_harness(
             raise WorkspaceError("build_agent requires agent_plugin, agent_module_dir, and agent_config")
         agent_output_dir = work_dir / "agents"
         agent_result_out = work_dir / "agent_ready.json"
+        agent_progress_out = work_dir / "agent_build_progress.json"
         cmd.extend([
             "-build-agent",
             "-agent-config",
             str(agent_config),
-            "-listener-watermark",
-            listener_watermark,
             "-agent-output-dir",
             str(agent_output_dir),
             "-agent-result-out",
             str(agent_result_out),
+            "-agent-progress-out",
+            str(agent_progress_out),
         ])
     env = os.environ.copy()
     env.setdefault("GOPROXY", "https://proxy.golang.org,direct")
     env.setdefault("GOSUMDB", "sum.golang.org")
     env.setdefault("GOTOOLCHAIN", "local")
     env["GOEXPERIMENT"] = env.get("GOEXPERIMENT", "jsonv2,greenteagc")
+    build_timeout = 1800 if build_agent else 120
     completed = subprocess.run(
         cmd,
         cwd=harness_dir,
         env=env,
         text=True,
         capture_output=True,
-        timeout=max(120, hold_seconds + 120),
+        timeout=max(120, hold_seconds + build_timeout),
         check=False,
     )
     decoder = json.JSONDecoder()
@@ -1747,7 +1776,6 @@ def standalone_run(
     skip_connector: bool = False,
     generate_agent: bool = False,
     agent_config_path: Path | None = None,
-    listener_watermark: str = "a1b2c3d4",
     agent_watermark: str = "be4c0149",
     agent_plugin: Path | None = None,
     agent_module_dir: Path | None = None,
@@ -1855,7 +1883,6 @@ def standalone_run(
             multipart_multichunk_bytes=multipart_multichunk_bytes,
             build_agent=generate_agent,
             agent_config=agent_config_copy,
-            listener_watermark=listener_watermark,
             agent_watermark=agent_watermark,
         )
         result["listener_harness"] = harness_result

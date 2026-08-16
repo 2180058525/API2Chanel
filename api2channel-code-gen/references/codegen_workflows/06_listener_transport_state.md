@@ -45,6 +45,7 @@ type ConnectionState struct {
 
 type TransportXxx struct {
     Name string
+    ListenerWatermark string // 由 Create-owned customData 恢复，或由已证明框架接口注入；格式 ^[0-9a-f]{8}$
     Config TransportConfig
     Resolved ResolvedTransportState
     Client *APIClient
@@ -61,6 +62,13 @@ type TransportXxx struct {
 }
 ```
 
+`ListenerWatermark` 是 Listener 实例身份，不是 operator 配置、Agent 会话状态或平台资源 ID。
+当 `framework_identity_contract.listener_watermark.listener_route=listener_create_owned` 时，`pl_main.go` 在
+Create 前后负责它的首次安全生成和 `customData` 恢复；transport 只消费已验证值，供
+Envelope、marker、远端范围和 cleanup filter 使用。`Start` 及轮询循环不得创建、替换或
+持久化这个值。框架负责把 `ListenerData.Watermark` 保存并传给 Agent；Connector 从
+`agent->config->listener_type` 取得相同值，不读取 Listener customData。
+
 ## 必需函数
 
 - `validConfig(config string) error`
@@ -72,16 +80,20 @@ type TransportXxx struct {
 - `cleanupAgent(agentID string) error`
 - `listenLoop(ts Teamserver)` 或等效函数
 
+`listenerDataFromTransport` 必须把 `t.ListenerWatermark` 原样赋给
+`adaptix.ListenerData.Watermark`；Create 与 Edit 都应复用这个 helper，防止 Edit 意外清空
+Watermark。
+
 ## Start 行为
 
 - 验证/规范化轮询间隔、超时和大小限制。
 - 验证全部人工输入字段和不可派生 selector；同一 acquisition group 的必需成员缺失也必须拒绝，不得因缺少运行时派生字段而拒绝配置。
 - 从根凭证初始化 API 客户端并换取/刷新 token。
 - 按 `runtime_derived_fields` 顺序调用 self/default/primary/list/search/create operations，确定性解析或幂等创建所需 identity/container/resource IDs，并写入 `Resolved`。
-- 对零结果、多结果、权限不足、限流和重启复用执行契约中的明确行为；不得任意选择普通用户资源。
+- 对零结果、多结果、权限不足和限流执行契约中的明确行为；Listener/服务器重启后不得复用旧 Agent 会话或任意选择普通用户资源。
 - 使用解析后的资源 ID 通过元数据/self/get 操作验证访问权限。
 - 设置 `startedAt`。
-- 加载已删除 agent 的墓碑。
+- 初始化当前进程的已删除 Agent 墓碑。
 - 启动轮询/监听循环。
 
 ## 日志默认值
@@ -118,19 +130,19 @@ type TransportXxx struct {
 - 跟踪已处理的消息/对象 ID，避免重复任务执行。
 - 为每个连接维护游标/读取索引。
 - 处理分页和最终一致性。
-- 对 delete-as-ACK/read-after-delete 保存 durable `expected_message_id`、protocol ownership marker、delivery commit 与 cleanup intent。只有这些前置证据完整时，目标读取返回 404/平台已删除错误、200 tombstone (`deleted=true`) 或 200 empty collection (`data.items=[]`) 才把握手/任务状态收敛为 ACK 完成；不得用未知对象的缺失、普通列表空页或未提交 delivery 的删除观测推进 `Ready`、checkpoint 或任务完成状态。
+- 对 delete-as-ACK/read-after-delete 在当前进程保存 `expected_message_id`、protocol ownership marker、delivery record 与 cleanup intent。只有这些前置证据完整时，目标读取返回 404/平台已删除错误、200 tombstone (`deleted=true`) 或 200 empty collection (`data.items=[]`) 才把握手/任务状态收敛为 ACK 完成；不得用未知对象的缺失、普通列表空页或未记录 delivery 的删除观测推进 `Ready`、checkpoint 或任务完成状态。
 - Listener `Start` 中的 capability/access probe 若创建临时或协议资源，必须把创建完成与 discovery 可见分成两个状态：
-  1. 使用稳定 idempotency key/uuid 创建一次并持久保存返回 ID；
+  1. 使用稳定 idempotency key/uuid 创建一次并在当前进程保存返回 ID；
   2. 先 direct get/read，验证 exact marker、owner/tenant、资源类型和权限；
   3. 按契约退避重复完整 list/search（每次都遵循分页、排序和 checkpoint），等待列表/索引可见；
   4. 只有明确的权限/校验错误才立即失败；未可见属于可重试状态，直到总 visibility budget 耗尽；
-  5. 重试期间不得再次创建；超时后保留返回 ID/幂等意图供下次 Start 收敛，cleanup 只能删除 exact-owned probe。
+  5. 重试期间不得再次创建；超时后仅在当前 Start 生命周期内保留返回 ID/幂等意图，cleanup 只能删除 exact-owned probe。
 - 官方未明确承诺 read-after-create 强一致时，不得生成 create 后立即单次 list/search、未命中即失败的启动逻辑。排序为 ascending 时还必须证明扫描能到达新对象所在尾页，不能用固定页数伪装“全量”。
 - 避免仅依赖默认列表顺序。
-- 使用启动时间和墓碑来区分正常恢复与孤立的旧通道。
+- 使用启动时间、精确 marker 和当前进程墓碑拒绝孤立的旧通道；不从旧通道恢复连接。
 - 对于 task/result 下发，按照 `16_chunking_and_reassembly.md` 对大负载进行分片：发送方拆分为带有相同 `msg_id` 和顺序 `seq`/`total` 的分片 API 对象；接收方通过 `recvChunks` map 进行重组；分片之间延迟以尊重通道速率限制；清理过期的部分组装。
-- 对于File/Object模型，保存root与每Agent三类folder IDs。根扫描只用于发现candidate Agent folder；valid clienthello后才建connection/downlink。每个connection loop只poll自己的uplink，不得扫描共享root files或其他Agent folders。
-- 对于 `listener_agent_direction_carrier`，Listener 对 agent folder 与 uplink folder 是 discover-only：允许完整分页 find、direct-get 与 marker/parent 验证，禁止 create。只有在 valid clienthello 已校验并 durable commit registration 后，Listener 才能 find/create downlink、保存返回 ID、direct-get 验证并写 serverhello。即使 list 暂时看不到 Agent 刚创建的 uplink，也只能有界重试发现，绝不能补建第二个 uplink。
+- 对于File/Object模型，保存root与每Agent三类folder IDs。根扫描只用于发现candidate Agent folder；valid poll 后才建connection/downlink。每个connection loop只poll自己的uplink，不得扫描共享root files或其他Agent folders。
+- 对于 `listener_agent_direction_carrier`，Listener 对 agent folder 与 uplink folder 是 discover-only：允许完整分页 find、direct-get 与 marker/parent 验证，禁止 create。只有在当前进程内 valid poll 已校验并 registration record 已写入后，Listener 才能 find/create downlink、保存返回 ID、direct-get 验证。即使 list 暂时看不到 Agent 刚创建的 uplink，也只能有界重试发现，绝不能补建第二个 uplink。
 - `Stop()`不得自行递归删除File/Object Listener root；根删除只有在一阶段契约和用户显式要求时启用。
 
 ## 常见错误

@@ -25,13 +25,13 @@ REQUIRED_STRICT_AUDITS = {
     "ack_durability",
     "capacity_continuity",
     "identity_isolation",
-    "restart_cleanup",
+    "listener_restart_recovery",
     "artifact_consistency",
 }
 CONDITIONAL_TEST_AUDITS = {
     "visibility_consistency",
     "pagination_contract",
-    "restart_cleanup",
+    "listener_restart_recovery",
     "capacity_continuity",
 }
 
@@ -254,8 +254,8 @@ def _load_api_info(run_dir: Path) -> tuple[Path, dict[str, Any]]:
         raise WorkspaceError(f"cannot read adapter audit contract {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise WorkspaceError(f"{path} must contain a JSON object")
-    if data.get("schema_version") != "1.5":
-        raise WorkspaceError(f"{path} must use API2Channel api_info schema 1.5")
+    if data.get("schema_version") != "1.6":
+        raise WorkspaceError(f"{path} must use API2Channel api_info schema 1.6")
     if not isinstance(data.get("protocol"), str) or not data["protocol"]:
         raise WorkspaceError(f"{path} must define a non-empty top-level protocol")
     validate_protocol(data["protocol"])
@@ -385,7 +385,7 @@ def audit_adapter(
         if not isinstance(audit, dict):
             return False
         if audit.get("status") == "matched":
-            return audit.get("unknowns") == []
+            return True
         if (
             name in CONDITIONAL_TEST_AUDITS
             and tier == "test_required_feasible"
@@ -394,11 +394,7 @@ def audit_adapter(
             if name == "capacity_continuity" and not secondary_capacity_valid:
                 return False
             return (
-                isinstance(audit.get("unknowns"), list)
-                and bool(audit["unknowns"])
-                and isinstance(audit.get("bounded_mitigations"), list)
-                and bool(audit["bounded_mitigations"])
-                and isinstance(audit.get("test_obligations"), list)
+                isinstance(audit.get("test_obligations"), list)
                 and bool(audit["test_obligations"])
             )
         return False
@@ -670,7 +666,7 @@ def verify_adapter_freeze(
     if not manifest_path.exists():
         raise WorkspaceError(
             f"adapter is not frozen: {manifest_path} is missing. Complete independent adapter "
-            "generation/audit, then run the adapter-freeze command before any generated-code test."
+            "adapter authoring/audit, then run the adapter-freeze command before any generated-code test."
         )
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

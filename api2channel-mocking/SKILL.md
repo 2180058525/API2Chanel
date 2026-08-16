@@ -111,8 +111,8 @@ Phase B3: GENERATED REPAIR & REGRESSION
 
 1. `happy_path`：注册、空闲心跳、两个任务结果、双向 payload/file、持续运行；
 2. `response_robustness`：多成功状态码、nullable/optional、响应嵌套和允许的格式差异；
-3. `pagination_and_sync_recovery`：多页、纯噪声页仍有 continuation、重复/乱序、cursor 失效、最终一致性与重启 checkpoint；
-4. `resource_discovery`：alias 与 canonical ID 不同，零/一/多结果、幂等 create、direct-get 和延迟 list 可见；四层拓扑还必须延迟暴露 Agent 创建的 uplink，验证 Listener 不补建 uplink、Agent 不预建 downlink，且 valid clienthello 后只出现一个 Listener 创建的 downlink；
+3. `pagination_and_listener_restart_recovery`：多页、纯噪声页仍有 continuation、重复/乱序、cursor 失效、最终一致性，以及 Listener 重启后同一运行 Agent 以稳定 Watermark/AgentID 持续 polling 的自动恢复；
+4. `resource_discovery`：alias 与 canonical ID 不同，零/一/多结果、幂等 create、direct-get 和延迟 list 可见；四层拓扑还必须延迟暴露 Agent 创建的 uplink，验证 Listener 不补建 uplink、Agent 不预建 downlink，且有效 poll 后只出现一个 Listener 创建的 downlink；
 5. `delete_as_ack`：404/平台 deleted、200 deleted、200 empty 三种已删除终态，以及未知缺失拒绝收敛。
 
 不适用的 variant 仍须显式 `applicable=false` 并以契约事实说明原因。
@@ -148,8 +148,8 @@ freeze 只记录 adapter、`api_info.json` 与 `communication_model.md` 的 hash
 - adapter 精确实现 `capacity_selection.selected_payload_binding`，拒绝未选中的小字段；capacity fixture 至少为 10240 raw bytes，并覆盖 create/write→list ID discovery→direct-get/download→byte length/SHA-256；
 - 所有 test obligations 映射为 `variant → driver → observation → check → pass condition`；
 - 混合列表至少包含前/中/后噪声、正候选畸形项和带 continuation 的纯噪声页；
-- 通用 multipart driver 覆盖单片、多片、乱序、重复、缺片和恢复；
-- 四层拓扑的 adapter 记录方向容器创建时序，并能证明 `agent/uplink → clienthello → downlink/serverhello`；任何 hello 前 downlink 或第二个同角色物理容器都必须使 freeze/check 失败；
+- 通用 multipart driver 覆盖单片、多片、乱序、重复、缺片、同进程收敛和 Listener 重启后的持续 polling 恢复；
+- 四层拓扑的 adapter 记录方向容器创建时序，并能证明 `agent/uplink → valid poll → downlink`；任何有效 poll 前 downlink 或第二个同角色物理容器都必须使 freeze/check 失败；
 - freeze 校验通过。
 
 ## Phase B1：编译与完整 E2E
@@ -171,7 +171,7 @@ python scripts/compile_generated.py <run_dir> `
 - AX UI static contract；真实 QJSEngine 未运行时标记 `not_run`，不能伪装为 pass；
 - Listener `go mod tidy`、`go test`、`make`/plugin build；
 - Connector stub compile 与当前 framework compile；
-- endpoint switch、认证/profile/runtime-derived、pagination、分类、chunk/file、ACK/cleanup/durable state 等语义检查；
+- endpoint switch、认证/profile/runtime-derived、Watermark/AgentID provenance、pagination、分类、chunk/file、ACK/cleanup、当前 Listener 生命周期状态和 Listener 重启恢复等语义检查；
 - 平台时间契约：字段单位/格式、转换、舍入/溢出、合法边界、反向范围拒绝与零副作用；该项必须与框架 `Sleep()` 秒语义分开报告；
 - 全部适用 variants 的 Mock E2E；
 - 五个 applicable variants 默认以最多五路并发启动，每路使用独立端口、平台状态、Listener 和 Agent；公共 Agent plugin 与 connector-independent/port-independent 对象只能在本次回归中共享构建一次，每个 worker 只重编译带自身 loopback Mock 端口的 generated Connector 对象，随后必须通过真实 `agent_beacon.so BuildPayload()` 编译该运行 Listener profile 对应的 `config.o` 并链接，禁止每个 variant 删除预编译对象后完整重编译 Agent；`happy_path` worker 同时承担 capacity preflight，公共 harness 必须让生成代码按唯一 selected binding 双向传输至少 10240 raw bytes 的单 Carrier fixture，并验证平台请求 surface、读取路径、长度与 SHA-256；只有当契约允许构造 `logical_payload > CHUNK_RAW_SIZE` 时再运行 multipart preflight，验证真实应用层多片。缺少驱动时立即归类为 `harness`；
@@ -215,11 +215,11 @@ python scripts/compile_generated.py <run_dir> `
 - semantic gate 必须拒绝任何从 encrypted Connector beat 固定偏移 4..7 解析 AgentID 的代码，并要求 `agent->info->agent_id` 正向证据；
 - pagination 跨过纯噪声页、重复页项和 cursor recovery 后仍达到官方终止条件；
 - create 重试复用 idempotency key，direct-get 精确验证，延迟 list 可见不会重复创建；
-- 四层拓扑中方向容器遵守单写者和顺序：Agent 创建 agent/uplink，Listener 在 valid clienthello 后创建 downlink；延迟可见期间不得出现对端补建、hello 前 downlink 或同 parent 下两个同角色容器；
-- alias 解析为 canonical ID 后持久化，重启不重复 bootstrap；
+- 四层拓扑中方向容器遵守单写者和顺序：Agent 创建 agent/uplink，Listener 在有效 poll 后创建 downlink；延迟可见期间不得出现对端补建、poll 前 downlink 或同 parent 下两个同角色容器；
+- alias 解析为 canonical ID 后在当前 Listener 生命周期内使用；重启后必须观察同一运行 Agent 以相同 Watermark/AgentID 继续 polling 并恢复运行态；
 - 所有 payload 走统一 chunk driver；64 位 offset、bitmap/checkpoint、hash 与原子完成可观察；
 - capacity/multipart driver 使用真实 `agent.so` task codec：不少于 10240 字节的确定性内容经 `upload` 完整下行并在 Agent 文件系统核对，再经 `download` 完整上行；两端都核对长度与 SHA-256，禁止 Mock 直接注入伪造 Envelope。仅在逻辑大小可达时额外断言多片；
-- ACK 只在 durable commit 之后，三种删除终态与未知缺失严格区分；
+- ACK 只在当前 Listener 生命周期内 delivery record 之后，三种删除终态与未知缺失严格区分；Listener/服务器重启后内存 record 可丢弃，但不得要求 Agent 更换身份或重新握手。
 - heartbeat 不是“一次注册成功”，必须证明持续 polling/tick；
 - Mock 必须按真实平台规则拒绝错误时间单位、不可解析格式与反向范围；`create_time`/`updated` 等 response 字段和 `start_time`/`timeMin` 等 request 字段不能因同名而假定同单位；
 - Agent payload 必须在 Listener 启动成功后由 `agent.so` 基于同一运行实例的 profile 生成；运行 payload 后才能开始 registration/heartbeat/task/file 等功能断言；

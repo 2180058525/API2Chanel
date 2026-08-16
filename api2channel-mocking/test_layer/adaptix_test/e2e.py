@@ -212,6 +212,56 @@ def terminate_process(proc: subprocess.Popen[str] | None, timeout: int = 10) -> 
         proc.wait(timeout=timeout)
 
 
+def read_stable_mock_state(
+    state_path: Path,
+    *,
+    timeout: float = 12.0,
+    poll_interval: float = 0.15,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read a complete Mock snapshot after WSL has atomically published it.
+
+    ``Path.replace`` is atomic in the Mock process, but a replacement performed
+    through ``/mnt/<drive>`` is not guaranteed to be visible to a Windows reader
+    in the same scheduling slice.  Require two consecutive, byte-identical,
+    parseable snapshots with a real observations object before evaluating the
+    frozen Oracle.  This is synchronization only: no state is synthesized or
+    altered here.
+    """
+    deadline = time.monotonic() + timeout
+    attempts = 0
+    last_bytes: bytes | None = None
+    last_error = "state file was not visible"
+    while time.monotonic() < deadline:
+        attempts += 1
+        try:
+            current_bytes = state_path.read_bytes()
+            state_data = json.loads(current_bytes.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            last_bytes = None
+            last_error = f"unreadable snapshot: {exc}"
+        else:
+            observations = state_data.get("observations") if isinstance(state_data, dict) else None
+            if not isinstance(observations, dict) or not observations:
+                last_bytes = None
+                last_error = "snapshot has no observations object"
+            elif current_bytes == last_bytes:
+                return state_data, {
+                    "status": "stable",
+                    "attempts": attempts,
+                    "state_file": str(state_path),
+                }
+            else:
+                last_bytes = current_bytes
+                last_error = "waiting for a consecutive stable snapshot"
+        time.sleep(poll_interval)
+    return {}, {
+        "status": "unavailable",
+        "attempts": attempts,
+        "state_file": str(state_path),
+        "reason": last_error,
+    }
+
+
 def remove_stale_listener_runtime(runtime_root: Path, ready_path: Path) -> None:
     """Remove a prior listener-first run without ever consuming its ready marker."""
     # The marker is the synchronization boundary.  Remove it first so a
@@ -236,12 +286,25 @@ def remove_stale_listener_runtime(runtime_root: Path, ready_path: Path) -> None:
 
 def wait_for_agent_build(
     result_path: Path,
+    progress_path: Path,
     listener_proc: subprocess.Popen[str],
     timeout: int,
 ) -> dict[str, Any]:
     deadline = time.time() + timeout
     last_error = ""
     while time.time() < deadline:
+        if progress_path.exists():
+            try:
+                progress = json.loads(progress_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                last_error = f"invalid agent build progress: {exc}"
+            else:
+                stage = progress.get("stage") if isinstance(progress, dict) else None
+                failure = progress.get("error") if isinstance(progress, dict) else None
+                if failure:
+                    raise WorkspaceError(f"agent build failed at {stage}: {failure}")
+                if stage:
+                    last_error = f"last agent build stage: {stage}"
         if result_path.exists():
             try:
                 result = json.loads(result_path.read_text(encoding="utf-8"))
@@ -266,9 +329,7 @@ def wait_for_agent_build(
                 f"stdout:\n{output[-6000:]}"
             )
         time.sleep(0.5)
-    raise WorkspaceError(
-        f"timed out waiting for running-listener agent build at {result_path}: {last_error}"
-    )
+    raise WorkspaceError(f"timed out waiting for running-listener agent build at {result_path}: {last_error}")
 
 
 def complete_runtime_observation(
@@ -424,6 +485,7 @@ def run_e2e(
     listener_work_root = test_root / "work" / listener_work_name
     listener_runtime_dir = listener_work_root / "standalone"
     agent_ready_path = listener_runtime_dir / "agent_ready.json"
+    agent_progress_path = listener_runtime_dir / "agent_build_progress.json"
     remove_stale_listener_runtime(listener_work_root, agent_ready_path)
     listener_cmd_parts = [
         "python3",
@@ -468,6 +530,9 @@ def run_e2e(
     listener_proc: subprocess.Popen[str] | None = None
     agent_proc: subprocess.Popen[str] | None = None
     listener_stdout = ""
+    agent_stdout = ""
+    agent_returncode: int | None = None
+    agent_running_before_teardown = False
     try:
         mock_proc = popen_wsl(env_prefix + mock_cmd)
         wait_for_tcp("127.0.0.1", mock_port, timeout=20)
@@ -477,6 +542,7 @@ def run_e2e(
         if run_agent:
             agent_build = wait_for_agent_build(
                 agent_ready_path,
+                agent_progress_path,
                 listener_proc,
                 timeout=1800,
             )
@@ -489,7 +555,14 @@ def run_e2e(
                 agent_path = wsl_to_windows_path(output_path)
             if agent_path is None or not agent_path.exists():
                 raise WorkspaceError(f"generated agent payload not found: {agent_path}")
-            agent_proc = subprocess.Popen([str(agent_path)], cwd=agent_path.parent)
+            agent_proc = subprocess.Popen(
+                [str(agent_path)],
+                cwd=agent_path.parent,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
             agent_executed = True
             try:
                 agent_proc.wait(timeout=agent_timeout)
@@ -503,7 +576,14 @@ def run_e2e(
         except subprocess.TimeoutExpired as exc:
             raise WorkspaceError("listener e2e process timed out") from exc
     finally:
+        agent_running_before_teardown = agent_proc is not None and agent_proc.poll() is None
         terminate_process(agent_proc)
+        if agent_proc is not None:
+            try:
+                agent_stdout, _ = agent_proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                agent_stdout = "<agent output capture timed out>"
+            agent_returncode = agent_proc.returncode
         terminate_process(listener_proc)
         terminate_process(mock_proc)
 
@@ -677,16 +757,25 @@ def run_e2e(
     if run_agent and not lifecycle_sequence_ok:
         runtime_errors.append("listener/agent lifecycle sequence evidence is incomplete")
 
-    state_data: dict[str, Any] = {}
-    if state_path.exists():
-        try:
-            state_data = json.loads(state_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            state_data = {}
+    state_data, state_snapshot = read_stable_mock_state(state_path)
+    agent_liveness = {
+        "started": agent_proc is not None,
+        "running_before_harness_teardown": agent_running_before_teardown,
+        "terminated_by_harness": agent_running_before_teardown,
+        "returncode_after_harness_teardown": agent_returncode,
+        "returncode_is_runtime_failure": bool(
+            agent_proc is not None
+            and not agent_running_before_teardown
+            and agent_returncode not in (None, 0)
+        ),
+    }
     base_runtime_observation = {
         "listener_result": listener_result,
         "listener_returncode": listener_proc.returncode if listener_proc is not None else None,
         "listener_stdout_tail": listener_stdout[-3000:],
+        "agent_returncode": agent_returncode,
+        "agent_liveness": agent_liveness,
+        "agent_stdout_tail": agent_stdout[-3000:],
         "agent_count": len(agents) if isinstance(agents, dict) else 0,
         "heartbeat_count": len(ticks) if isinstance(ticks, list) else 0,
         "tasks_queued": tasks_queued if isinstance(tasks_queued, int) else 0,
@@ -712,7 +801,26 @@ def run_e2e(
     )
     runtime_errors = runtime_observation["runtime_errors"]
     variant_ctx = AdapterContext(run_dir, adapter.protocol, mock_base_url, variant)
-    checks = adapter.evaluate_variant(variant_ctx, state_data, runtime_observation)
+    observations = state_data.get("observations") if isinstance(state_data, dict) else None
+    if not isinstance(observations, dict) or not observations:
+        # A Mock state snapshot can be unavailable if its process exits before the
+        # initial atomic write is visible on the Windows/WSL boundary.  Do not
+        # invoke a platform evaluator with a fabricated state: retain a compact
+        # diagnostic and turn every declared check into an explicit E2E failure.
+        state_kind = type(state_data).__name__
+        state_keys = sorted(state_data) if isinstance(state_data, dict) else []
+        diagnostic = (
+            "mock state has no observations object; evaluator was not invoked "
+            f"(state_file={state_path}, state_type={state_kind}, keys={state_keys!r}, "
+            f"snapshot={state_snapshot!r})"
+        )
+        runtime_errors.append(diagnostic)
+        checks = [
+            {"id": check_id, "ok": False, "details": diagnostic}
+            for check_id in variant_spec["checks"]
+        ]
+    else:
+        checks = adapter.evaluate_variant(variant_ctx, state_data, runtime_observation)
     checks_ok = bool(checks) and all(item["ok"] for item in checks)
     ok = base_runtime_ok and lifecycle_sequence_ok and not runtime_errors and checks_ok
 
@@ -740,5 +848,9 @@ def run_e2e(
         # a listener-loop error).  Without this, the summary only reports an
         # empty listener result and hides the actionable failure.
         "listener_stdout_tail": listener_stdout[-3000:],
+        "agent_returncode": agent_returncode,
+        "agent_liveness": agent_liveness,
+        "mock_state_snapshot": state_snapshot,
+        "agent_stdout_tail": agent_stdout[-3000:],
         "listener_result": listener_result,
     }

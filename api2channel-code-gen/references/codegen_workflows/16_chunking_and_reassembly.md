@@ -64,7 +64,7 @@
 - `Calendar/Event Linked-Channel Model` 使用连续 Base64 文本跨 linked event nodes 分片：非最后节点不带 delimiter，最后节点带 delimiter，`location.name` 指向下一节点；不得额外改造成 one-event-per-chunk envelope queue。重组成功后必须 PATCH 最后节点，将 description 替换为 delimiter 后的 trailing data；没有 trailing data 时清空 description，再将该节点作为 active channel，避免已消费 fragment 阻塞后续命令。
 
 若 `communication_model.md` 的实例化行为与这里的通用说明不同，只允许调整平台对象
-链接、字段编码和 ACK API，不得取消双向分片、完整性校验、重组、恢复或清理。
+链接、字段编码和 ACK API，不得取消双向分片、完整性校验、重组、断连后的持续 polling 或清理；不得要求 Listener 重启后恢复旧 assembly。
 
 ## 无条件必实现函数
 
@@ -72,7 +72,7 @@
 
 | 侧 | 函数 | 必须完成的职责 |
 | --- | --- | --- |
-| Connector | `SendDataChunked` | 计算总大小/hash，生成稳定 `msg_id`，逐片独立 Base64 和发布，记录物理 ID 与可恢复进度 |
+| Connector | `SendDataChunked` | 计算总大小/hash，生成稳定 `msg_id`，逐片独立 Base64 和发布，记录物理 ID 与当前 Agent 进程可用的进度 |
 | Connector | `AcceptTaskChunk` | 严格校验 Envelope/identity/bounds/hash，逐片 decode，处理重复/冲突并驱动落盘 |
 | Connector | `OpenChunkTempFile` | 为 `agent_id + msg_id` create-new 独占文件，验证配额并初始化 assembly |
 | Connector | `WriteChunkToTempFile` | checked 64-bit offset、seek、循环写满；写成功后才提交 Seen/size |
@@ -99,7 +99,7 @@
 - `MAX_HTTP_RESPONSE_SIZE`：根据合法 `page_size`、单对象最大信封、Base64/JSON 转义开销和分页 footer 推导，而不是复用文件大小上限。
 - 实际单文件上限：必须小于逻辑消息上限；在 listener 接受/打包任务前验证并返回明确错误，不能在发送部分分片后才失败。
 
-若目标文件可能超过 `MAX_LOGICAL_SIZE`，不得只提高 `MAX_CHUNKS` 并把整份文件常驻内存。应生成应用层流式分段：每个传输段使用独立 `transfer_id`/段号和有界大小，Agent 按偏移写入临时文件，逐段校验，全部完成后原子提交；失败可从已确认段恢复。
+若目标文件可能超过 `MAX_LOGICAL_SIZE`，不得只提高 `MAX_CHUNKS` 并把整份文件常驻内存。应生成应用层流式分段：每个传输段使用独立 `transfer_id`/段号和有界大小，Agent 按偏移写入临时文件，逐段校验，全部完成后原子提交；同一 Agent 进程可从已确认段恢复，Listener 重启后以不变的 Watermark + AgentID 持续 polling 并重建其 transient state。
 
 ## 已验证故障模式：大分片响应扩容失败
 
@@ -147,8 +147,7 @@ capacity = new_cap;
 - `chunk_sha256` — 当前 raw chunk 的 SHA-256。
 - `payload_size` — 完整逻辑 payload 的精确字节数，所有分片一致。
 - `payload_sha256` — 完整逻辑 payload 的 SHA-256，所有分片一致。
-- `agent_id`、`direction`、`kind`、`generation` — 按通信契约绑定身份、方向、消息类型
-  和 carrier generation；同一 assembly 中必须一致。
+- `listener_id`（Watermark）、`agent_id`、`direction`、`kind` — 按通信契约绑定身份、方向和消息类型；同一 assembly 中必须一致。
 
 单分片消息：`seq=0`，`total=1` — 立即处理，无需重组。
 
@@ -291,8 +290,8 @@ void ResetChunkState() {
 4. 流式计算完整 payload hash 并常量时间比较 `payload_sha256`。
 5. 若 framework 需要连续 task buffer，调用 `ReadChunkTempFile`；否则直接 atomic
    rename/commit 文件。
-6. durable delivery/checkpoint 成功后才把所有 `chunk_object_ids` 放入 pending ACK；
-   ACK 完成后提交 logical dedupe。
+6. 当前会话 delivery record/checkpoint 成功后才把所有 `chunk_object_ids` 放入 pending ACK；
+   ACK 完成后记录 logical dedupe。
 7. 最后调用 `ResetChunkState`。交付、checkpoint 或 ACK 失败时保留足够恢复信息，
    不得把远端分片误判为已消费。
 

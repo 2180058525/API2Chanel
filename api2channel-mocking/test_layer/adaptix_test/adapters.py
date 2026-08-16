@@ -16,7 +16,7 @@ from .workspace import WorkspaceError, discover_generated, read_listener_metadat
 REQUIRED_TEST_POINTS = (
     "happy_path",
     "response_robustness",
-    "pagination_and_sync_recovery",
+    "pagination_and_listener_restart_recovery",
     "resource_discovery",
     "delete_as_ack",
 )

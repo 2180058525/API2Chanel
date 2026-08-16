@@ -56,7 +56,7 @@ for topology in T.selection_order:
     domains <- resources satisfying every role trait
     for role_mapping in CartesianProduct(domains):
         require every template contains edge with create/list/direct-get
-        for binding in all payload-surface-distinct Carrier field closures:
+        for binding in all minimal semantic payload/routing closures:
             require stable Carrier ID
             require create/write + list/discover + get/read closure
             emit exact candidate with stable candidate_id
@@ -68,46 +68,46 @@ return all candidates sorted by (topology_rank, candidate_id)
 运行：
 
 ```powershell
-python scripts/select_channel.py `<run_dir>/api_match.json `
-  `<run_dir>/api_info.json --write
+python scripts/select_channel.py <run_dir>/api_match.json --write
 ```
 
 算法二默认重新调用算法一的纯函数，因而不需要持久化中间文件。若使用
 `--candidates <temporary.json>`，脚本必须先验证该文件逐值等于确定性重算结果。
 
-候选级证据保存在：
+去重能力事实保存在：
 
 ```text
-api_info.json.feasibility.candidate_capability_evidence.<candidate_id>
+api_match.json.assessment.capability_fact_catalog.<fact_id>
 ```
 
 评估阈值保存在：
 
 ```json
 {
-  "feasibility": {
+  "assessment": {
     "evaluation_profile": {
       "minimum_safe_raw_bytes": 10240,
-      "minimum_round_trips_per_minute": 10,
-      "allow_test_required": false
+      "minimum_round_trips_per_minute": 1,
+      "allow_test_required": true
     }
   }
 }
 ```
 
-`minimum_round_trips_per_minute` 必须由论文实验设置或运行 profile 明确给出。脚本不得猜测
-Rate 阈值；缺失时所有候选的 Rate 为 `unknown`。
+`minimum_round_trips_per_minute` 固定为 `1`，缺失时也默认使用 `1`。Model Gen 默认
+`allow_test_required=true`，使官方未公开数值配额的候选能够标记为待实测并继续选择。
 
-## 4. 候选能力证据结构
+## 4. 共享能力事实与候选引用
 
-每个候选使用下列结构。`evidence` 至少包含一个非空官方 URL、规范引用或可复核 empirical
-probe 记录；单独声明布尔值不能得到 `matched`。
+同一个平台/operation/binding 事实只保存一次。`evidence` 至少包含一个非空官方 URL、规范
+引用或可复核 probe；单独声明布尔值不能得到 `matched`。
 
 ```json
 {
-  "candidate_capability_evidence": {
-    "cand_0123456789abcdef": {
-      "Auth": {
+  "capability_fact_catalog": {
+    "auth_shared": {
+      "capability": "Auth",
+      "value": {
         "programmable": true,
         "listener_supported": true,
         "agent_supported": true,
@@ -116,47 +116,68 @@ probe 记录；单独声明布尔值不能得到 `matched`。
         "refresh_or_nonexpiring": true,
         "operation_keys": ["create_carrier", "list_carriers", "get_carrier"],
         "evidence": []
-      },
-      "Read": {
+      }
+    },
+    "read_event_description": {
+      "capability": "Read",
+      "value": {
         "bounded_read": true,
         "operation_keys": ["get_carrier"],
         "evidence": []
-      },
-      "Write": {
+      }
+    },
+    "write_event_description": {
+      "capability": "Write",
+      "value": {
         "create_or_modify": true,
         "operation_keys": ["create_carrier"],
         "evidence": []
-      },
-      "Address": {
+      }
+    },
+    "address_shared": {
+      "capability": "Address",
+      "value": {
         "deterministic_scope": true,
         "stable_resource_id": true,
         "routing_metadata_visible": true,
         "operation_keys": ["list_carriers"],
         "evidence": []
-      },
-      "Persist": {
+      }
+    },
+    "persist_shared": {
+      "capability": "Persist",
+      "value": {
         "survives_request_boundary": true,
         "read_after_write": true,
         "retention_sufficient": true,
         "bounded_visibility": true,
         "evidence": []
-      },
-      "Enumerate": {
+      }
+    },
+    "enumerate_shared": {
+      "capability": "Enumerate",
+      "value": {
         "detects_new_items": true,
         "bounded_incremental_read": true,
         "pagination_complete": true,
         "stable_id_visible": true,
         "operation_keys": ["list_carriers"],
         "evidence": []
-      },
-      "Capacity": {
+      }
+    },
+    "capacity_event_description": {
+      "capability": "Capacity",
+      "value": {
         "safe_raw_payload_bytes": 1048576,
         "objects_per_mib": 1,
         "api_calls_per_mib": 3,
         "evidence_status": "official_exact_limit",
         "evidence": []
-      },
-      "Rate": {
+      }
+    },
+    "rate_shared": {
+      "capability": "Rate",
+      "value": {
         "limit_calls_per_minute": 100,
         "worst_case_calls_per_round_trip": 5,
         "reserve_ratio": 0.8,
@@ -164,6 +185,13 @@ probe 记录；单独声明布尔值不能得到 `matched`。
         "evidence": []
       }
     }
+  },
+  "candidate_fact_refs": {
+    "cand_0123456789abcdef": [
+      "auth_shared", "read_event_description", "write_event_description",
+      "address_shared", "persist_shared", "enumerate_shared",
+      "capacity_event_description", "rate_shared"
+    ]
   }
 }
 ```
@@ -188,13 +216,15 @@ Rate 也可以使用逐 operation 模型：
 每一维状态只允许：
 
 - `matched`：结构检查、候选级事实和证据全部闭合；
-- `test_required`：仅容量采用达到下限的 `secondary_lower_bound`，并同时提供非空
-  `bounded_mitigations` 与 `test_obligations`；
+- `test_required`：容量采用达到下限的 `secondary_lower_bound` 时，必须同时提供非空
+  `bounded_mitigations` 与 `test_obligations`；Rate 的数值配额未公开，但已有非空 Rate
+  evidence 且 `bounded_backoff=true` 时，也标记为 `test_required`；
 - `unknown`：缺字段、缺证据或缺阈值；
-- `unmatched`：存在明确 false、结构矛盾或数值低于阈值。
+- `unmatched`：存在明确 false、结构矛盾、容量低于硬下限，或明确的 Rate 事实证明
+  sustainable throughput 严格低于 1 round trip/minute。
 
-默认仅八维全部 `matched` 的候选 eligible。只有实验计划明确允许条件可行候选时，才设置
-`allow_test_required=true`；`unknown` 和 `unmatched` 永远不能被选中。
+默认允许八维为 `matched` 或符合对应条件的 `test_required` 候选 eligible。只有调用方明确
+要求 proof-only 结果时才设置 `allow_test_required=false`；`unknown` 和 `unmatched` 永远不能被选中。
 
 Capacity 判定：
 
@@ -210,8 +240,17 @@ Qχ = min(
   operation_limit_i * reserve_ratio / calls_i_per_round_trip
 )
 
-Qχ >= Θ.minimum_round_trips_per_minute
+Θ.minimum_round_trips_per_minute = 1
+
+Qχ < 1 -> unmatched
+Qχ >= 1 -> matched
+
+Qχ unknown because the provider publishes no numeric quota
+  -> test_required，前提是 bounded_backoff=true 且 Rate evidence 非空
 ```
+
+不得把“官方未公布每分钟请求数”本身写成 blocker，也不得为通过筛选而猜测数值。只有
+官方数值或已有可复核结果明确得到 `Qχ < 1` 时，才因 Rate 吞吐率淘汰候选。
 
 ## 6. 确定性选择顺序
 
@@ -240,14 +279,13 @@ return evaluations, selected.id or null
 
 ## 7. 写回边界
 
-`select_channel.py --write` 只有在存在 eligible 候选时才修改文件：
+`select_channel.py --write` 只修改 schema 3.1 的 `api_match.json`：
 
-- `api_match.json.topology_match`：继续使用 schema 2.1 的选中 topology 和该 topology 的
-  matcher-generated mappings，保持现有 Validator 兼容；
-- `api_info.json.feasibility.selected_candidate_id`：保存精确候选；
-- `api_info.json.feasibility.selected_topology`：保存拓扑名称；
-- `api_info.json.feasibility.candidate_selection`：保存完整八维评估和选择规则。
+- `assessment.candidate_selection`：保存每个候选的紧凑八维状态、数值、blocker 与选择规则；
+- `assessment.selected_candidate_id/selected_topology`：保存精确选择；
+- `topology_match`：只保存精确选中 `candidate_id` 的一个 matcher-generated mapping。
 
-没有 eligible 候选时退出码为 `2` 且不写文件；schema、候选重算或输入契约错误时退出码为
-`1`。算法输出只能作为模型支持证据，真实平台 round-trip 成功后才能升级为 executable
-verification。
+没有 eligible 候选时仍写入完整失败评估、两个 `null` 选择字段以及确定性的
+`topology=null`，然后退出码为 `2`；schema、候选重算或输入契约错误时退出码为 `1`。
+`api_info.json` 不保存拓扑候选列表、八能力证据或筛选过程，只投影选中信道的运行时和测试契约；Mocking 用于证明容量选择的 `carrier_contract.capacity_selection.candidates` 仍保留。
+算法输出只能作为模型支持证据，真实平台 round-trip 成功后才能升级为 executable verification。

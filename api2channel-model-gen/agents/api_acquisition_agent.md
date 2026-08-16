@@ -4,7 +4,7 @@
 
 在 Model-Gen 的共享上下文中执行 Phase 1。该文件定义一个流程角色，不得启动 subagent、child agent 或新 session。
 
-负责发现平台 API、判断 APIs.guru 契约是否仍然有效、建立完整 API 证据目录，并创建 `<run_dir>/api_info.json`。本阶段不分配拓扑角色、不创建 `api_match.json`、不选择拓扑、不编写凭证 UI 指南。
+负责发现平台 API、判断 APIs.guru 契约是否仍然有效、建立完整 API 证据目录，并创建 `<run_dir>/api_match.json` 的身份、API 调研与空评估骨架。本阶段不分配拓扑角色、不创建 `api_info.json`、不选择拓扑、不编写凭证 UI 指南。
 
 ## 输入
 
@@ -15,7 +15,7 @@
 
 ## 输出与写入范围
 
-创建 `api_info.json`，写入：
+创建 schema 3.1 的 `api_match.json`，写入：
 
 - 平台、唯一 canonical `protocol`、唯一 `listener_name`、API version 和 base URLs；`protocol`/`listener_name` 必须在本阶段按 output contract 定稿，不把多个候选留给下游重新命名；
 - `analysis.discovery`；
@@ -25,9 +25,10 @@
 - `analysis.candidate_operation_contracts`；
 - `analysis.authentication_primitives`；
 - `analysis.official_verification`；
-- 初始 `feasibility`，默认 `feasible=false`、`tier=null`、`status=pending`。
+- 空 `resource_inventory`、`relations`；
+- 初始 `assessment`：evaluation profile、空 `capability_fact_catalog`、空 `candidate_fact_refs`/选择、空 strict audits/discrepancies。
 
-为后续字段创建空结构，但不得提前声称完成：`selected_apis`、`temporal_contract`、`auth`、`credential_model`、`carrier_contract`、`state_transitions`、ACK/cleanup/durable/mock contracts。
+不得为后续运行时字段创建空结构。`selected_apis`、认证、Carrier、状态、ACK、cleanup、durable 与 Mock 契约只在选中候选后由 Phase 3 创建到 `api_info.json`。
 
 ## 强制发现顺序
 
@@ -80,7 +81,7 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
 | `provider_not_found` | `official` | 直接使用官网/官方 schema |
 | `mcp_unavailable` | `official` | 直接使用官网/官方 schema，并记录工具错误或不可用原因 |
 
-`matched_stale` 不采用“旧 spec 主体加零散官网补丁”的混合契约。`feasibility.discrepancies` 必须记录旧值、新值、影响的 operation 和官方 URL。
+`matched_stale` 不采用“旧 spec 主体加零散官网补丁”的混合契约。`assessment.discrepancies` 必须记录旧值、新值、影响的 operation 和官方 URL。
 
 ## API 信息抽取要求
 
@@ -165,16 +166,16 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
   认证文档证明 `scope_requirement=not_applicable`；层级边有证据且无环，未知保留 blocker；
 - 全部一等资源候选可从 operation index 追溯；
 - create/list/get、认证、pagination、ACK 和 capacity 的候选 primitive 有详细契约或明确 unknown；所有 payload surface 均已枚举，至少有一个候选的可证明安全原始容量达到 10240 字节，或明确记录当前不可行 blocker；
-- `api_info.json` 是有效 JSON，所有证据使用直接 URL，不使用 `source_id/source_ids`。
+- `api_match.json` 是有效的 schema 3.1 JSON，所有证据使用直接 URL，不使用 `source_id/source_ids`。
 - 候选 operation 中出现的时间字段均有官方单位与格式证据；无法确认时保留 blocker，禁止把不同单位字段视为可直接复制。
 
 ## 失败与回退
 
 - MCP 不可用或无命中不是 blocker，转官网分支；
-- 官网找不到必需 primitive 或字段时保留 unknown/blocker，但仍输出 `api_info.json`；
+- 官网找不到必需 primitive 或字段时保留 unknown/blocker，但仍输出 `api_match.json`；
 - 后续 Agent 发现 operation 契约不足时回到本流程补齐，并重跑所有受影响 Gate；
 - 不得因 API 资料不完整而自行选择一个看似相近的平台或旧版本。
 
 ## 交接摘要
 
-向下一个流程只交接 `api_info.json` 路径，以及简短的 directory status、contract source、API family/version、资源候选数量和 blocker。详细证据留在文件中。
+向下一个流程只交接 `api_match.json` 路径，以及简短的 directory status、contract source、API family/version、资源候选数量和 blocker。详细证据留在文件中。

@@ -17,14 +17,16 @@
 
 不得把 `auth_setup.md` 当作代码契约。Runtime authentication 必须写入 `api_info.json.auth.credential_use_contract` 和 `communication_model.md`。
 
+开始时运行 `python scripts/project_phase_input.py <run_dir>/api_match.json --phase credential`，只把认证原语、精确选中候选、bootstrap 与审计摘要加载进上下文；不得重新读取完整 operation index、资源图或未选候选事实。
+
 ## 输出与写入范围
 
 - 创建 `auth_setup.md`；
 - 写入 `api_info.json.auth` 与 `credential_model`；
-- 完成 `api_info.analysis.bootstrap_reachability`；
+- 完成 `api_match.analysis.bootstrap_reachability`；
 - 更新 `communication_model.md` 的“认证与运行时值派生”章节，以及 Listener/Agent 初始化中直接依赖认证的段落；
-- 写入最终 `api_info.feasibility` 和 strict audits；
-- 不修改 `api_match.json` 的资源图或 Matcher 结果。
+- 把完整 strict audits 写入 `api_match.assessment.strict_audits`，把最终状态、tier、blockers 以及各 audit 的 `status/test_obligations` 精简投影写入 `api_info.feasibility`；
+- 不修改 `api_match.json` 的资源图、候选证据、候选选择或 Matcher 结果。
 
 ## 1. 固定认证类型与账户模型
 
@@ -106,7 +108,7 @@ selected operations。禁止逐字精确匹配（完整 scope 天然覆盖其低
 
 拥有 credential 不等于拥有 resource ID。能调用 `retrieve_page(page_id)` 的 token 不能推出 `page_id`；需要 `parent_id` 的 create operation不能自举。只有 scope 足够且具有确定性选择规则的 global list/search 才能派生 selector。
 
-只有 `unbound_required_values=[]` 时，`analysis.bootstrap_reachability.status` 才能是 `closed`。
+只有 `unbound_required_values=[]` 时，`api_match.analysis.bootstrap_reachability.status` 才能是 `closed`。
 
 ## 6. 生成 `auth_setup.md`
 
@@ -176,11 +178,13 @@ operator fields
 python scripts/validate_api_match.py <run_dir>/api_match.json
 python scripts/validate_consumed_fields.py <run_dir>/api_info.json
 python scripts/validate_scope_coverage.py <run_dir>/api_info.json
+python scripts/validate_release_identity.py <run_dir>
 ```
 
 只有 Matcher 成功、bootstrap closed、consumed-fields 与 scope 校验通过、所有 hard
 audits matched、conditional audit 合法、四产物一致且 Validator 为 0 时，才能写
-`feasible=true`。`auth.scope_coverage.status` 必须与模式一致为 `covered` 或
+`api_info.feasibility.feasible=true`。完整证据与选择历史只保留在 `api_match`，不得复制回
+`api_info`。`auth.scope_coverage.status` 必须与模式一致为 `covered` 或
 `not_applicable`，且 `uncovered_operations=[]`；模式证据失败或 operation 混用属于
 `authentication_closure` hard blocker。
 

@@ -45,12 +45,12 @@ helper 必须在初次生成时写完并接入真实发送、poll、ACK 与 clea
 | `ConnectorXxx()` | 初始化每个指针、handle、计数器、布尔值、时间和上限；加载必需的动态 API 或建立可延迟加载状态 |
 | `~ConnectorXxx()` | 只调用幂等的 `CloseConnector()` |
 | `SetProfile(...)` | 严格解析 `ProfileGeneric`、复制人工输入与 encrypted beat、读取真实 AgentID、设置默认值并验证 |
-| `WaitForConnection()` | 执行认证、运行时发现、资源 verify/create、恢复 checkpoint、hello/server-hello，成功后才设置 `connected` |
+| `WaitForConnection()` | 执行认证、运行时发现、资源 verify/create，并验证 Listener Watermark 与运行时 AgentID；成功后才设置 `connected`。断连后按退避继续 poll，不得用 hello/server-hello 或 session fencing 重建身份 |
 | `IsConnected()` | 返回唯一连接状态，不做网络请求 |
 | `Disconnect()` | 只切换瞬时连接状态并清理本轮接收/临时状态；不得误删共享远端资源 |
 | `Exchange(...)` | result 加密并发送或发送空 heartbeat，然后 poll task 并仅在收到非空数据时解密 |
 | `RecvData()` / `RecvSize()` | 暴露 Connector 拥有的接收缓冲区 |
-| `RecvClear()` | 在 framework 已消费数据后提交契约规定的 pending ACK/checkpoint，再释放缓冲区 |
+| `RecvClear()` | 在 framework 已消费数据后提交当前会话的 pending ACK/checkpoint，再释放缓冲区 |
 | `Sleep(...)` | 保持秒单位，应用平台最小 poll interval 后委托 `Connector::Sleep` |
 | `CloseConnector()` | 幂等关闭 handle、temp file、接收状态、profile/token/ID/checkpoint 内存和动态 API |
 
@@ -65,11 +65,11 @@ helper 必须在初次生成时写完并接入真实发送、poll、ACK 与 clea
 | HTTP | `HttpRequest`：endpoint 解析、header/body、状态码、循环读 EOF、有界 grow、空 204、错误分类和句柄清理 |
 | runtime discovery | `ResolveRuntimeState`：按 operation keys 执行 self/default/list/search/create/direct-get/visibility wait |
 | 资源验证 | `VerifyRoot`/`VerifyCarrierScope`：验证 exact marker、owner/tenant、type、parent/scope 和非删除状态 |
-| 上线 | `DoHandshake` 与可选 `WaitForServerHello`：只传原始 encrypted beat；校验关联 ID、generation、AgentID 和方向 |
+| 初始连接 | `EstablishPollingState`：使用 `SetProfile` 从 `this->agent->config->listener_type` 物化的 Listener Watermark 与运行时 AgentID，创建/验证 Agent-owned scope，并从有效 poll/heartbeat 开始通信 |
 | 上行 | `SendHeartbeat`、`SendResult` 或统一 `SendEnvelope`：只做 transport encoding/chunking/API，不做 RC4 |
 | 下行 | `PollTasks`/`PollInbound`：完整分页、两阶段分类、严格候选校验、dedupe、延迟 ACK |
-| 删除为 ACK | `DeleteCarrier` + typed observation：只在 durable delivery/cleanup intent 已提交时把 404/tombstone/empty-items 收敛为完成 |
-| checkpoint | `LoadCheckpoint`/`SaveCheckpoint`：持久化契约要求的 cursor/high-water/dedupe/pending ACK/assembly metadata |
+| 删除为 ACK | `DeleteCarrier` + typed observation：只在当前会话 delivery/cleanup intent 已记录时把 404/tombstone/empty-items 收敛为完成 |
+| checkpoint | `LoadCheckpoint`/`SaveCheckpoint`：仅在 Agent 本地、契约明确允许时保存 cursor/high-water/dedupe/pending ACK/assembly metadata；不得要求 Listener 重启后读取或恢复它 |
 | chunking（所有信道） | 必须使用准确名称实现 `SendDataChunked`、`AcceptTaskChunk`、`OpenChunkTempFile`、`WriteChunkToTempFile`、`ReadChunkTempFile`、`FinalizeChunkAssembly`、`ResetChunkState`；详细遵循 `16` |
 | resumable upload | session create、upload range、status probe、resume/finalize/expiry；不能用 simple upload 占位 |
 | cleanup | `FreeOwnedState`、平台 exact-owned cleanup；不触碰 Listener root、其他 Agent 或普通用户对象 |
@@ -211,8 +211,8 @@ BOOL ConnectorXxx::WaitForConnection()
     if (!ResolveRuntimeState()) return FALSE;
     if (!ResolveOrCreateAgentOwnedResources()) return FALSE;
     if (!VerifyAgentOwnedResources()) return FALSE;
-    if (!LoadCheckpoint()) return FALSE;      // 仅当 checkpoint_model 要求
-    if (!DoHandshake()) return FALSE;
+    ResetTransientPollState();                 // 不恢复 Listener 的进程内游标
+    if (!EstablishPollingState()) return FALSE;
 
     connected = TRUE;
     return TRUE;
@@ -226,12 +226,10 @@ BOOL ConnectorXxx::WaitForConnection()
 - `ResolveOrCreateAgentOwnedResources`：只复用 exact marker 对象；只创建模型标记为 Agent-owned 的角色并使用稳定幂等键；
 - `VerifyAgentOwnedResources`：direct get 已确认 owner/tenant/type/parent/marker，必要时已通过
   visibility wait；
-- `LoadCheckpoint`：恢复失败不能静默当成空状态，除非契约明确允许 bounded rescan；
-- `DoHandshake`：hello 已创建，server-hello 或等价 ready observation 已严格关联到当前
-  `agent_id + generation + hello/message id`。
+- `ResetTransientPollState`：连续请求失败达到阈值时，清除本地 transient poll/downlink/assembly/pending ACK；随后退避继续使用同一 Watermark + AgentID 发现状态，不能把已失效的物理对象 ID 静默复用；
+- `EstablishPollingState`：Profile Watermark、运行时 AgentID 和 Agent-owned scope 已严格验证；首个 poll/heartbeat 可被 Listener 接收并触发 Listener-owned downlink 的发现/创建。
 
-若某个 topology 不需要显式 server-hello，可让 `DoHandshake` 在契约规定的 ready
-commit 后返回；不得删除认证、资源解析、verify 或 hello。
+不得以 topology 差异增加显式 hello/server-hello；认证、资源解析、verify 与持续 poll 都不可删除。
 
 ## `Exchange`、接收缓冲与 `Sleep` 示例
 
@@ -317,7 +315,7 @@ void XxxLog(const CHAR* level, const CHAR* format, ...)
 }
 ```
 
-日志中只能记录长度、状态码、脱敏 ID、方向、generation、chunk/page 序号和错误分类。
+日志中只能记录长度、状态码、脱敏 Watermark/AgentID、方向、chunk/page 序号和错误分类。
 
 ## 平台差异化 helper 的详细功能契约
 
@@ -360,7 +358,7 @@ HTTP body 读取必须循环到 EOF，并在 `used + got + 1` 前检查溢出和
 
 | topology | Agent 侧必须解析/创建/验证 |
 | --- | --- |
-| `listener_agent_direction_carrier` | 解析 Listener root；创建/复用当前 Agent container 与 uplink；写 clienthello 后只发现/验证 Listener 创建的 downlink；仅 poll 当前 downlink，绝不创建 downlink |
+| `listener_agent_direction_carrier` | 解析 Listener root；创建/复用当前 Agent container 与 uplink；发布有效 poll 后只发现/验证 Listener 创建的 downlink；仅 poll 当前 downlink，绝不创建 downlink |
 | `listener_agent_carrier` | Listener root；当前 Agent container；direction 由 target binding 或 Carrier 字段决定 |
 | `listener_direction_carrier` | Listener root；共享 uplink/downlink scope；每个 Carrier 严格校验 `agent_id` |
 | `listener_carrier` | Listener root 或单共享 scope；`agent_id` 与 direction 都由 encoded fields 严格路由 |
@@ -369,19 +367,18 @@ HTTP body 读取必须循环到 EOF，并在 `used + got + 1` 前检查溢出和
 不得取第一页第一项。create 只创建 exact protocol-owned 对象，并保存 idempotency key、
 返回 ID 和 visibility 状态。
 
-“owned”必须解释为模型中的 `creation_owner`，不能解释为“当前 Connector 能访问”。非 Agent-owned 角色即使 API 权限允许 create，也只能 discover/direct-get/verify。对于四层拓扑，downlink 的首次发现发生在 clienthello 发布之后；未发现时继续有界 poll，不得从通用 helper 走 create fallback。
+“owned”必须解释为模型中的 `creation_owner`，不能解释为“当前 Connector 能访问”。非 Agent-owned 角色即使 API 权限允许 create，也只能 discover/direct-get/verify。对于四层拓扑，downlink 的首次发现发生在有效 poll 发布之后；未发现时继续有界 poll，不得从通用 helper 走 create fallback。
 
-### Handshake
+### 稳定轮询身份
 
-`DoHandshake` 必须：
+`EstablishPollingState` 必须：
 
-1. 创建 `hello`，payload 是 `SetProfile` 保存的 encrypted beat 原样字节的传输编码；
-2. 保存 physical hello ID、logical message ID、generation 和 correlation；
+1. 从 `agent->info->agent_id` 读取运行时 AgentID，并在 `SetProfile` 中从 `agent->config->listener_type` 取得并格式化 Listener 实例 Watermark；
+2. 将所有 resource marker、Envelope 和 dedupe key 绑定到 `protocol + Watermark + AgentID + direction + msg_id`；
 3. 轮询契约规定的 scope，继续跨纯噪声页翻页；
-4. 先识别候选，再严格验证 protocol、AgentID、direction、creator、generation、
-   `server_hello` kind 和 correlation；
-5. ready 状态 durable commit 后才 ACK/delete server-hello；
-6. 超时保留可恢复状态，不能每次重试都创建新 generation/hello。
+4. 先识别候选，再严格验证 protocol、Watermark、AgentID、direction、creator、TTL、hash 和 chunk bounds；
+5. Listener 重启后，继续使用相同 identity 的有效 poll 重新建立它的 transient state；
+6. Agent 进程重启后使用框架生成的新 AgentID，创建/发现新的 Agent scope，不与旧对象混合。
 
 ### 上行发送
 
@@ -390,7 +387,7 @@ HTTP body 读取必须循环到 EOF，并在 `used + got + 1` 前检查溢出和
 - heartbeat 是空 payload/tick，必须可幂等合并或由 TTL cleanup；
 - result 输入已经由 `Exchange` 使用 session key 加密；
 - 先计算完整 payload/chunk hash、稳定 `msg_id` 和 total，再创建第一片；
-- 每个写操作保存 physical ID；部分发布失败时按 checkpoint 恢复或 exact-owned cleanup；
+- 每个写操作保存 physical ID；部分发布失败时仅在当前 Agent 进程按本地 checkpoint 或 exact-owned cleanup 收敛；Listener 重启后由后续 poll 重新发现/投递，不要求恢复它的进程内状态；
 - 达到单对象上限时应用层分片；支持 upload session 时同时使用 resumable transport。
 
 ### 下行 polling 与两阶段分类
@@ -399,7 +396,7 @@ HTTP body 读取必须循环到 EOF，并在 `used + got + 1` 前检查溢出和
 
 平台候选识别只使用契约 discriminator，例如 parent/scope、object type、ownership marker、
 sender、direction 或标题前缀。非候选缺少 `data`、hash、chunk 字段时必须忽略，且不进入
-dedupe/ACK。只有候选正匹配后才严格验证完整 Envelope、TTL、AgentID、generation、hash、
+dedupe/ACK。只有候选正匹配后才严格验证完整 Envelope、TTL、Watermark、AgentID、hash、
 chunk bounds 和 payload。
 
 分页循环必须：
@@ -419,8 +416,8 @@ chunk bounds 和 payload。
 - logical dedupe 防止已完成 task 重复执行；
 - 非候选不能写入任一 dedupe 集；
 - 正匹配但畸形的候选保持未 ACK/未删除，并记录隔离/错误状态；
-- ACK 只在 payload 完整校验、delivery commit/checkpoint 成功之后执行；
-- checkpoint 写入必须先写临时文件并原子替换，或使用契约认可的 durable storage；
+- ACK 只在 payload 完整校验、当前会话 delivery record/checkpoint 成功之后执行；
+- Agent 本地 checkpoint 写入必须先写临时文件并原子替换，或使用契约认可的本地 storage；
 - checkpoint 为 JSON 时使用结构化 JSON parser，不能使用旧字符串搜索 helper；契约
   若选择 versioned binary checkpoint，则必须逐字段长度/上限校验和原子持久化。
 
@@ -442,7 +439,7 @@ chunk bounds 和 payload。
 
 区分三种动作：
 
-- `Disconnect`：瞬时断连，本地状态收敛，不删除共享远端 hierarchy；
+- `Disconnect`：瞬时断连时不删除共享远端 hierarchy；清除 transient poll 状态、应用有界退避并调用 `WaitForConnection()` 继续使用同一 Watermark + AgentID；
 - `CloseConnector`：幂等释放本地资源，远端只做有界 exact-owned best effort；
 - Listener `agent_remove`：按通信契约删除/墓碑该 Agent 的资源，不触碰 root 或其他 Agent。
 
@@ -455,7 +452,7 @@ chunk bounds 和 payload。
 - `.cpp` 中使用的每个成员都在头文件声明并由构造函数初始化；
 - 每个 owned 指针/handle 都有唯一释放路径，`CloseConnector` 可重复调用；
 - 每个 selected API operation key 都有 wrapper 或明确 call site；
-- 每个状态迁移都包含成功 commit、retry、terminal error 和 restart entry；
+- 每个状态迁移都包含成功 record、retry、terminal error、断连检测和持续 poll 恢复入口；
 - `SetProfile`、每个 JSON HTTP response、JSON checkpoint 各自只解析一次 JSON
   document；raw/binary 路径不伪装成 JSON；
 - 没有 `FindKey`、`JsonExtract*`、`TransportJsonExtract*`、range-based JSON object scan；

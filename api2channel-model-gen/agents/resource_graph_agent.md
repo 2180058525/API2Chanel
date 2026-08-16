@@ -4,26 +4,21 @@
 
 在同一个 Model-Gen 共享上下文中执行 Phase 2。该文件是流程角色说明，不启动新 agent 或新 session。
 
-负责把 `api_info.json` 中已经验证的 API 对象与 operation 事实转换为全量资源抽象图，创建 `<run_dir>/api_match.json` 的 schema/platform/resource inventory/relations。不得选择拓扑、不得写 `topology_match`、不得编写通信模型或凭证指南。
+负责把 `api_match.json.analysis` 中已经验证的 API 对象与 operation 事实转换为全量资源抽象图，补齐同一文件的 resource inventory/relations。不得选择拓扑、不得写 `topology_match`、不得编写通信模型或凭证指南。
 
 ## 输入
 
-- `<run_dir>/api_info.json`；
+- `<run_dir>/api_match.json`；
 - `references/resource-relation-graph.md`；
 - `references/carrier-capacity-selection.md`；
 - `references/output-contracts.md`；
 - 用户显式限定的 API 家族边界。
 
-开始时重新读取 `api_info.analysis.resource_catalog_coverage`、`operation_index` 和 `candidate_operation_contracts`。文件是交接事实的权威来源；不得依赖未写入文件的隐含结论。
+开始时运行 `python scripts/project_phase_input.py <run_dir>/api_match.json --phase resource-graph`，只读取投影中的资源目录、operation index 和候选契约。完整文件仍是权威事实，但禁止为本阶段把无关 assessment/审计正文重新加载进上下文。
 
 ## 输出与写入范围
 
-创建 schema 2.1 的 `api_match.json`，此时顶层只允许：
-
-- `schema_version`；
-- `platform`；
-- `resource_inventory`；
-- `relations`。
+保持 schema 3.1 的身份、`analysis` 与空 `assessment` 不变，只写 `resource_inventory` 和 `relations`。此时仍不得出现 `topology_match`。
 
 只允许 `contains` 关系。禁止写 `belongs_to`、`carries`、ACK、durable dedupe、cleanup、source IDs、运行时状态或审计结果。
 
@@ -39,7 +34,7 @@
 - `operations`：与该资源相关的全部 operation keys，不只记录预期拓扑会使用的 operation；
 - `role_traits`：该资源实际具有的 `scope`、`container`、`carrier` 属性；无任何属性时使用 `[]`。
 
-对象不能参与通信拓扑不是删除理由。必须把 `api_info.analysis.resource_catalog_coverage` 的每个一等资源候选映射为资源节点，或回到 API Acquisition Agent 修正其排除分类。
+对象不能参与通信拓扑不是删除理由。必须把 `api_match.analysis.resource_catalog_coverage` 的每个一等资源候选映射为资源节点，或回到 API Acquisition Agent 修正其排除分类。
 
 ### 2. 独立判断三个属性
 
@@ -55,11 +50,11 @@
 
 - `stable_id`：只在官方事实支持时为 `true`；
 - `carrier_operations.create/list/get`：分别记录已证实的 operation，允许空数组；
-- `carrier_fields`：真实 request/list/get/download 字段或 body 路径、`payload/agent_id/direction` 逻辑绑定、write/read operation。
+- `carrier_fields`：真实 request/list/get/download 字段或 body 路径、`payload/agent_id/direction` 逻辑绑定、write/read operation；每项必须有稳定 `binding_id`，把同一语义 surface 的 write、direct-get 和 list projection 归为一组。
 
 Request 和 response 路径不同就拆成 write-only 与 read-only 字段。raw upload/download body 使用 `$request.media_body`、`$response.media_body` 或同等明确路径，不要合并成虚构字段。list/search 只要能发现 stable ID 与 routing metadata 即可，payload 可以只由 bounded direct-get/download 读取。Carrier 能力不完整也必须保留；是否满足拓扑闭包由 Matcher 判断。
 
-不得只保留字段数最少的候选。小 metadata field 与大正文/media surface 同时存在时，两者都必须进入资源图，让 Matcher 输出所有 payload-surface-distinct 字段组合，并交由 Topology Model Agent 按安全容量选择。
+不得只保留小字段。小 metadata 与大正文/media surface 同时存在时均进入资源图，但不得把任意字段超集声明为新 binding。同一 `binding_id` 可包含多个物理路径；只有不同 payload 编码/容量策略才使用不同 `binding_id`。Matcher 将选择一个 payload binding，并只附加闭合 routing 所需的最小 binding。
 
 ## 直接 `contains` 关系推导
 
@@ -85,7 +80,7 @@ Request 和 response 路径不同就拆成 write-only 与 read-only 字段。raw
 
 `root/default/me/primary` 等 alias 不是 canonical stable ID。若请求接受 alias 但响应返回 opaque ID：
 
-- API derivation 事实保留在 `api_info.json`；
+- API derivation 事实保留在 `api_match.json.analysis`；
 - `api_match.json` 关系 endpoint 仍使用 canonical resource 类型；
 - 后续模型必须用 API 返回的 canonical ID 做 parent、direct-get、比较和 cleanup。
 
@@ -131,4 +126,4 @@ Gate G 只表示资源图完整且内部自洽，不要求一定存在可行拓�
 
 ## 交接摘要
 
-向 Topology Model Agent 交接 `api_info.json` 和 `api_match.json` 路径，以及资源数、contains 边数、不完整 Carrier/关系数量和 blocker。
+向 Topology Model Agent 交接 `api_match.json` 路径，以及资源数、contains 边数、不完整 Carrier/关系数量和 blocker。

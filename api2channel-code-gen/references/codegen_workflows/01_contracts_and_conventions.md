@@ -23,7 +23,7 @@ Codegen 只能消费第一阶段已发布的两个闭合下游契约。开始生
 
 - `communication_model.md` 的第一个正式章节是“已物化的平台拓扑”，明确包含唯一选中
   topology、带平台资源类型/标识字段/parent scope 的角色绑定、topology edges、编码字段
-  说明、Envelope bindings、九类 durable state、transition/API 对照和 invariants。
+  说明、Envelope bindings、当前 Listener 生命周期内的状态、断连重上线 transition/API 对照和 invariants。
 - 该章节开头的 `platform/protocol/listener_name` 三行标识表必须与 `api_info.json` 逐字相等；
   Codegen 不得再次缩写、去分隔符、改变大小写或接受 alias。
 - 后续 channel architecture 与 state machines 必须严格保持该已物化拓扑，不得根据
@@ -36,14 +36,14 @@ Codegen 只能消费第一阶段已发布的两个闭合下游契约。开始生
   token exchange/认证 operation、request injection、refresh、expiry/revocation
   observation、listener/agent 使用方式和失败恢复。每个派生字段必须引用有效
   discovery operation key，且不得被列入人工必填配置。
-- 上线、heartbeat、任务、结果、文件上传下载、ack、TTL、rotation/compaction、stale cleanup 与 restart recovery 必须形成闭环。
+- 上线、heartbeat、任务、结果、文件上传下载、ack、TTL、rotation/compaction、stale cleanup 与 Listener 重启后的持续 polling 恢复必须形成闭环；Listener/服务器重启不得改变运行中 Agent 的 Watermark/AgentID 身份。
 - 平台资源类别不再决定 reference model；Calendar、Chat、File、Document 等资源均按
   “已物化的平台拓扑”中已经带入平台对象的角色绑定实现。
 - 每个 topology binding 必须有对应 create/discover/verify/cleanup operation；未物化的
   `agent_id` 或 `direction` 必须按 `encoded_fields` 写入和读取。
 - 每个物化 container/partition 必须给出唯一 `creation_owner`、非创建方 discover-only
-  行为和 bootstrap 顺序。四层拓扑必须是 Agent 创建 agent/uplink/clienthello、Listener
-  验证后创建 downlink/serverhello；缺失或双边 find-or-create 均视为上游契约不闭合。
+  行为和 bootstrap 顺序。四层拓扑必须是 Agent 创建 agent/uplink/poll、Listener
+  验证后创建 downlink；缺失或双边 find-or-create 均视为上游契约不闭合。
 - File/Object 仅是物理资源变体：支持 resumable 时实现 upload session；Agent 接收大文件
   时采用 per-chunk decode 与 temp-file offset write，但不得改变统一 Envelope 或状态机。
 
@@ -89,6 +89,7 @@ Codegen 只能消费第一阶段已发布的两个闭合下游契约。开始生
 - Go 服务端的 `GenerateProfiles` 没有新协议的 case → 落入 `default` → 将原始 JSON 字节打包为 `ProfileGeneric{size, data}`。
 - Agent 的 `AgentConfig.h` 没有 `#if defined(BEACON_XXX)` 分支 → 落入 `#else` → 使用 `ProfileGeneric`。
 - `ConnectorXxx::SetProfile` **必须**转换为 `ProfileGeneric*` 并从 `data` 解析 JSON。
+- `TransportProfile.Watermark` 不属于该 JSON；框架将其解包至 `this->agent->config->listener_type`。Connector 必须在 `SetProfile` 中将其格式化为 8 位小写十六进制 `listener_id`。
 - **绝不**添加专用的 `ProfileXxx` 结构体并期望框架来填充它。
 - **绝不**编辑 `AgentConfig.h` 来添加分支 — 这是胶水代码，框架约定有意避免。
 
@@ -109,6 +110,7 @@ Codegen 只能消费第一阶段已发布的两个闭合下游契约。开始生
   且不存在 Profile/UI/runtime base URL 配置。
 - 对于新协议：确认 profile 模式为 `ProfileGeneric`（不是专用结构体）。
 - 对于新协议：确认 connector 不从 `beat[4:8]` 派生 `AgentID`；这些字节是密文。connector 必须使用 `this->agent->info->agent_id`。
+- 对于新协议：确认 connector 从 `this->agent->config->listener_type`（而非 ProfileGeneric JSON、operator 配置或 beat）取得并格式化 Listener Watermark。
 - 对四层拓扑：确认 Listener 无 uplink create call site，Connector 无 downlink create call site。
 
 ## 常见错误

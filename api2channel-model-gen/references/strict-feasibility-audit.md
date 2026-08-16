@@ -195,9 +195,9 @@ carrier ID 仅是物理标识；Listener Watermark 与真实 AgentID 是协议�
 
 检查四个产物：
 
-- `api_info.json.analysis.discovery` 中 APIs.guru 查询、官网时效性结论、`directory_status` 与唯一 `contract_source`；
-- `api_match.json` 的全量平台资源抽象、全部已验证直接 `contains` 关系、唯一 `topology_match`、候选角色映射和实际 Carrier 字段映射；
-- `api_info.json.analysis` 固定的 API 家族/版本、官方对象或 endpoint 索引覆盖，以及所有排除项的非资源理由；
+- `api_match.json.analysis.discovery` 中 APIs.guru 查询、官网时效性结论、`directory_status` 与唯一 `contract_source`；
+- `api_match.json` 的全量平台资源抽象、全部已验证直接 `contains` 关系、全候选八能力评估、唯一 `topology_match`、候选角色映射和实际 Carrier 字段映射；
+- `api_match.json.analysis` 固定的 API 家族/版本、官方对象或 endpoint 索引覆盖，以及所有排除项的非资源理由；
 - `api_info.json` 的 transition、feasibility audit operation keys 与 API 证据；
 - `api_info.json.selected_apis` 的实际 method/request/response/pagination/capacity；
 - `communication_model.md` 中每个 transition 的 operation key；
@@ -212,4 +212,4 @@ Envelope、Listener 生命周期状态、ACK 顺序、分页、容量、断连�
 退化。发现冲突时停止进入 codegen，并将 `artifact_consistency` 标记为
 `unmatched`。
 
-Schema 2.1 的 `api_match.json` 必须包含当前平台 API 版本的全部一等资源抽象、全部已验证的直接 `contains` 关系和 `topology_match`，同时不得混入运行时或审计信息。审计必须先将资源图与固定版本的官方对象目录/endpoint 索引逐项对照，再检查是否发生 topology-driven pruning：不能参与拓扑、能力不完整或未被选中的节点和关系也必须保留。资源目录覆盖不完整时，`artifact_consistency` 必须为 `unmatched`，即使 Matcher 已找到拓扑也不能发布。由 `validate_api_match.py` 重新执行 `match_topology.py` 的纯函数，证明选中 topology、candidate mappings 与实际 Carrier 字段映射未被后续 LLM 阶段改写。
+Schema 3.1 的 `api_match.json` 必须包含当前平台 API 版本的研究证据、全部一等资源抽象、全部已验证的直接 `contains` 关系、共享能力事实/候选引用、完整 strict audits 和 `topology_match`；运行时状态机仍只放在 `api_info.json`。审计必须检查 `binding_id` 是否表示真实语义 surface、候选是否为最小 payload/routing 闭包，以及是否出现任意字段幂集。资源目录覆盖不完整或能力事实被无依据复用时，`artifact_consistency` 必须为 `unmatched`。由 `validate_api_match.py` 重算两个算法，证明候选集合、事实引用、筛选结果及精确选中 mapping 未被后续阶段改写。

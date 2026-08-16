@@ -29,7 +29,7 @@
 - 使用统一 `pagination` 契约构造请求并尊重包含/排除边界；`request_mode=explicit` 时原样使用 `chosen_page_size`，`request_mode=omit` 时省略该参数。`page_size`/`limit`/批大小不得低于官方最小值或高于最大值，即使调用方只需要一个结果。
 - 为所有可能超过单页的 list/search/poll 实现完整分页和游标循环，直到 next token 为空、`has_more=false`、offset 到达总数或契约定义的等效终止条件。
 - 跨页按稳定对象 ID/消息 ID 去重，并处理空页后仍存在 next token、重复/循环 cursor、cursor 过期、页间新增删除和单轮预算耗尽。按契约 `page_budget` 保存 continuation token、high-water time/ID 与 dedupe state；cursor 过期时执行契约化的有界回扫，offset 漂移时使用稳定排序与重叠窗口去重，不得静默截断。
-- 分页事实只读取 `pagination`；按结构化 `checkpoint_model` 在页面处理及 ack 成功后更新状态，并实现 `process_restart_behavior`。进程重启测试必须能够恢复 durable checkpoint，或通过契约化 bounded rescan + stable-ID dedupe 证明不丢消息。
+- 分页事实只读取 `pagination`；按结构化 `checkpoint_model` 在页面处理及 ack 成功后更新当前进程状态，并实现 `process_restart_behavior`：Listener 重启后清空进程内 checkpoint，但保持 Watermark/AgentID 匹配并在下一次 Agent poll 后重新扫描。只在同一进程内通过 bounded rescan + stable-ID dedupe 收敛。
 - 仅当契约含 `pagination_required=false` 和可验证的 `single_page_proof` 时允许单页实现。
 - 为文档中标记为可重试的状态码实现重试/退避。
 - 为 create 后的 discovery visibility 实现独立 helper：direct get/read 验证成功后，按 `visibility_after_create` 契约执行有抖动的有界退避和完整分页 list/search。区分“对象不存在”“对象存在但索引未可见”“权限不足”“marker/ownership 冲突”；不得把索引暂未可见当成 create 失败，也不得在 visibility retry 中再次 POST create。

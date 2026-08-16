@@ -29,10 +29,10 @@ helper 交给第三阶段补齐。
 - `EnsureAuthenticated`：token/API-key/signature 获取、缓存、刷新和一次安全重放；
 - `ResolveRuntimeState`：自动解析 Agent 侧所有 runtime-derived values；
 - `ResolveOrCreateAgentOwnedResources` + `VerifyAgentOwnedResources`：只对契约指定为 Agent 创建的资源执行确定性发现、幂等创建、direct-get 和 eventual-visibility wait；Listener-owned 资源只能发现/验证；
-- `DoHandshake`：hello 发布、correlation/generation 保存和 server-hello/ready 验证；
+- `EstablishPollingState`：验证 `SetProfile` 已由 `this->agent->config->listener_type` 物化 Listener Watermark，读取运行时 AgentID，创建/验证 Agent-owned 资源；随后通过持续 poll、heartbeat、task/result 维持通信。不得增加 hello、generation 或 session fencing。
 - `SendHeartbeat`、`SendResult`、`PollTasks`：形成 steady-state 闭环；
 - `ProcessListPage`/等效页处理：先保存 continuation，再两阶段分类；
-- `DeleteCarrier`/等效 ACK：typed observation + durable intent；
+- `DeleteCarrier`/等效 ACK：typed observation + 当前会话 cleanup intent；
 - 契约要求时的 checkpoint、chunk temp-file、resumable upload 与 exact cleanup。
 
 所有 create/list/get/download wrapper 必须忠实实现 `capacity_selection.selected_payload_binding`。列表只提供 stable ID 时，`ProcessListPage` 分类后调用 bounded direct-get/download；选中正文/raw media 时使用长度化二进制流和 hash，不得退回小 metadata field，也不得把正文塞入 JSON parser。
@@ -69,7 +69,7 @@ Drive 的 `"root"` 与返回的真实 root ID 是典型案例。
 - 除非契约标记某状态为幂等成功，否则将非 2xx 视为失败。
 - 使用可靠的读取循环读取响应体；不要仅依赖 `InternetQueryDataAvailable` 作为唯一条件。
 - 如果使用 list/search/poll，先按 API 契约校验页大小等数值参数处于官方最小值与最大值之间，再实现分页/游标；不得因只期待一条 task 就请求非法的 `page_size=1`。
-- 当消息可能超过一页时遍历至官方终止条件，跨页以稳定 ID 去重并 ack 已处理项；单轮预算耗尽时保留 cursor/checkpoint 供下轮继续。只有契约中的 `single_page_proof` 成立时才可省略。
+- 当消息可能超过一页时遍历至官方终止条件，跨页以稳定 ID 去重并 ack 已处理项；单轮预算耗尽时保留 cursor/checkpoint 供当前 Agent 进程的下轮继续。Listener/服务器重启或短暂断连时保留稳定 Watermark + AgentID 的资源 scope，并在下一轮 poll 重新发现必需状态；只有契约中的 `single_page_proof` 成立时才可省略。
 - 对 429/5xx 和文档中的配额状态使用退避策略。
 - 底层 HTTP 函数必须循环读取到 EOF；对 `used + incoming + 1` 做溢出和
   `MAX_HTTP_RESPONSE_SIZE` 检查，grow 使用 allocate-copy-free。读取失败、截断或超过
@@ -100,7 +100,7 @@ Drive 的 `"root"` 与返回的真实 root ID 是典型案例。
   Base64+JSON Envelope 严格小于当前 `TransportJsonParse` 输入上限；selected raw/media
   body 则按二进制 stream/HTTP 上限验证，正文不进入 JSON parser。不得把 resumable
   transport chunk 当作应用层分片上限。
-- `listener_agent_direction_carrier` 的 File/Object 模型必须按固定顺序执行：创建/复用 Agent folder → 创建/复用 uplink → 写 clienthello → 反复发现 Listener 创建的 downlink → 验证 serverhello → Active。Connector 绝不能创建 downlink；list 暂未发现 downlink 时只能在预算内继续等待，不得以 create-if-missing 补建。Active 后只 list 自己的 downlink，不得 list 根目录所有 files 再过滤。
+- `listener_agent_direction_carrier` 的 File/Object 模型必须按固定顺序执行：创建/复用 Agent folder → 创建/复用 uplink → 发布有效 poll/heartbeat → 反复发现 Listener 在该有效 poll 后创建的 downlink → Active。Connector 绝不能创建 downlink；list 暂未发现 downlink 时只能在预算内继续等待，不得以 create-if-missing 补建。Active 后只 list 自己的 downlink，不得 list 根目录所有 files 再过滤。
 - 若selected APIs支持resumable，Agent object upload必须保存session URI与offset，按官方alignment发送range chunks并处理progress/status probe/finalize；不得以逻辑消息已分片为由退回simple upload。
 - File/Object入站chunk下载后立即独立Base64 decode并按64位偏移写temp file；只有完整验证且framework需要连续buffer时才一次读取。HTTP helper不得返回全套encoded chunk strings给上层拼接。
 

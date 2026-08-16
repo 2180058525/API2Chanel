@@ -7,6 +7,13 @@
 #include <cstdlib>
 #include <cstring>
 
+#ifndef _snprintf
+#define _snprintf std::snprintf
+#endif
+#ifndef _vsnprintf
+#define _vsnprintf std::vsnprintf
+#endif
+
 #ifndef NULL
 #define NULL 0
 #endif
@@ -56,6 +63,8 @@ using FARPROC = void*;
 #define GENERIC_READ 0x80000000
 #define GENERIC_WRITE 0x40000000
 #define CREATE_NEW 1
+#define MAX_PATH 260
+#define MAXDWORD 0xffffffffUL
 
 struct LARGE_INTEGER {
     LONGLONG QuadPart;
@@ -88,6 +97,7 @@ struct SYSTEMTIME {
 inline DWORD WaitForSingleObject(HANDLE, DWORD) { return 0; }
 inline void Sleep(DWORD) {}
 inline DWORD GetTickCount() { return 0; }
+inline ULONGLONG GetTickCount64() { return 0; }
 inline BOOL ResetEvent(HANDLE) { return TRUE; }
 
 extern "C" {
@@ -97,6 +107,16 @@ WINBASEAPI LPVOID WINAPI LocalFree(LPVOID);
 WINBASEAPI HMODULE WINAPI LoadLibraryA(LPCSTR);
 WINBASEAPI FARPROC WINAPI GetProcAddress(HMODULE, LPCSTR);
 WINBASEAPI DWORD WINAPI GetLastError();
+WINBASEAPI DWORD WINAPI GetCurrentProcessId();
+WINBASEAPI void WINAPI OutputDebugStringA(LPCSTR);
+WINBASEAPI DWORD WINAPI GetTempPathA(DWORD, CHAR*);
+WINBASEAPI HANDLE WINAPI CreateFileA(
+    LPCSTR, DWORD, DWORD, LPVOID, DWORD, DWORD, HANDLE
+);
+WINBASEAPI BOOL WINAPI CloseHandle(HANDLE);
+WINBASEAPI BOOL WINAPI DeleteFileA(LPCSTR);
+WINBASEAPI BOOL WINAPI ReadFile(HANDLE, LPVOID, DWORD, LPDWORD, LPVOID);
+WINBASEAPI BOOL WINAPI WriteFile(HANDLE, const void*, DWORD, LPDWORD, LPVOID);
 WINBASEAPI BOOL WINAPI SetFilePointerEx(HANDLE, LARGE_INTEGER, LARGE_INTEGER*, DWORD);
 WINBASEAPI BOOL WINAPI GetFileSizeEx(HANDLE, LARGE_INTEGER*);
 WINBASEAPI BOOL WINAPI FlushFileBuffers(HANDLE);
@@ -104,3 +124,5 @@ WINBASEAPI void WINAPI GetSystemTime(SYSTEMTIME*);
 WINBASEAPI BOOL WINAPI SystemTimeToFileTime(const SYSTEMTIME*, FILETIME*);
 WINBASEAPI BOOL WINAPI FileTimeToSystemTime(const FILETIME*, SYSTEMTIME*);
 }
+
+inline void WaitMaskWithEvent(HANDLE, ULONG, ULONG, ULONG) {}

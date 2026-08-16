@@ -8,7 +8,6 @@
 
 ## 输入与必读文件
 
-- `<run_dir>/api_info.json`；
 - `<run_dir>/api_match.json`；
 - `references/four-topology-templates.json`；
 - `references/topology-contract.md`；
@@ -18,14 +17,14 @@
 - `references/output-contracts.md`；
 - `references/strict-feasibility-audit.md`。
 
-开始时重新从文件读取资源图和 API 契约。不得依赖未落盘的隐含映射。
+开始时运行 `python scripts/project_phase_input.py <run_dir>/api_match.json --phase topology`，只读取资源图、候选 operation 契约、认证原语、确定性候选和 assessment 工作区。不得把完整 operation index、来源目录或既有审计全文重新加载进上下文。
 
 ## 输出与写入范围
 
-- 运行脚本，只让脚本写 `api_match.json.topology_match`；
+- 运行脚本，只让脚本写 `api_match.json.assessment` 的确定性选择结果与 `topology_match`；
 - 创建 `communication_model.md`；
-- 在 `api_info.json` 中写入或收敛 `selected_apis`、`temporal_contract`、`carrier_contract`、`framework_identity_contract`、`state_transitions`、`ack_contract`、`cleanup_contract`、`durable_state_contract`、`mock_contract`；
-- 可写非认证 strict audit 草稿，但最终 feasibility 由 Credential Agent 发布；
+- 创建 schema 1.6 的精简 `api_info.json`，只写 identity、`selected_apis`、`temporal_contract`、`carrier_contract`、`framework_identity_contract`、`state_transitions`、`ack_contract`、`cleanup_contract`、`durable_state_contract`、`mock_contract` 与 pending 的精简 feasibility；禁止复制 `analysis`、候选证据或候选选择报告；
+- 可把非认证 strict audit 全文写入 `api_match.assessment.strict_audits`；`api_info.feasibility.strict_audits` 只保留状态和后续必须执行的 `test_obligations`；
 - 不写 `auth_setup.md`，不决定人工 credential fields。
 
 ## 1. 运行确定性拓扑匹配
@@ -39,7 +38,7 @@ python scripts/match_topology.py <run_dir>/api_match.json
 按第 2 节为所有候选准备八能力证据与阈值后，由第二个算法完成筛选并写回选中结果：
 
 ```powershell
-python scripts/select_channel.py <run_dir>/api_match.json <run_dir>/api_info.json --write
+python scripts/select_channel.py <run_dir>/api_match.json --write
 python scripts/validate_api_match.py <run_dir>/api_match.json
 ```
 
@@ -51,11 +50,11 @@ Matcher 只从全量资源图中寻找满足模板的闭合子图：
 - Carrier create/list/get 与真实字段读写闭合；list 负责发现 stable ID 和 routing metadata，payload 可仅由 bounded direct-get/download 返回；
 - 字段覆盖当前拓扑未物化的 `payload/agent_id/direction`。
 
-`match_topology.py` 退出码 `2` 表示没有结构候选。存在候选时，每个结果必须具有稳定 `candidate_id`；Topology Model Agent 把候选级证据写入 `api_info.feasibility.candidate_capability_evidence`，把实验阈值写入 `api_info.feasibility.evaluation_profile`。`select_channel.py` 退出码 `2` 表示没有候选同时满足八项能力；此时保留 blocker，不得让 LLM 手改结果或退回“第一个结构匹配”。
+`match_topology.py` 退出码 `2` 表示没有结构候选。存在候选时，每个结果必须具有稳定 `candidate_id`。只把去重后的能力事实写入 `api_match.assessment.capability_fact_catalog`，格式为 `fact_id -> {capability, value}`；每个候选只在 `candidate_fact_refs` 引用每一维所需事实。相同 Auth/Read/Write/Address/Persist/Enumerate/Capacity/Rate 事实必须复用同一个 fact ID，禁止复制自然语言证据。实验阈值写入 `evaluation_profile`：`minimum_round_trips_per_minute` 固定为 `1`，`allow_test_required` 默认 `true`。`select_channel.py` 对成功和无合格候选都写回 assessment/topology；退出码 `2` 表示没有候选同时满足八项能力。
 
 ## 2. 对全部候选执行八能力筛选
 
-只能选择 Algorithm 1 输出中已有的 exact candidate。必须为每个候选分别闭合 Auth、Read、Write、Address、Persist、Enumerate、Capacity、Rate；证据不得从一个候选借给另一个候选。必须跨全部四种结构可行 topology/mapping，先按 `carrier-capacity-selection.md` 为每个字段组合计算并记录容量证据与 `safe_raw_payload_bytes`，淘汰小于 10240 字节的候选。不能因为某个拓扑物理隔离更强就提前停止或把后续大容量 topology 隐藏。对其余候选依次比较：
+只能选择 Algorithm 1 输出中已有的 exact candidate。Algorithm 1 以 `binding_id` 为单位：选择一个闭合 payload binding，并只附加 list-visible routing 所需的最小 binding；禁止枚举任意字段幂集或不改变编码/容量策略的超集。必须跨全部四种结构可行 topology/mapping，按 `carrier-capacity-selection.md` 为每个语义 binding 计算容量事实；公共事实可以跨候选引用，但每个引用必须真实适用于该候选。淘汰小于 10240 字节的候选后依次比较：
 
 1. 八项能力是否全部达到 evaluation profile；
 2. `test_required` 数量更少；
@@ -64,11 +63,16 @@ Matcher 只从全量资源图中寻找满足模板的闭合子图：
 5. 每 MiB Carrier 对象数和 API 调用数更少；
 6. topology rank 与 `candidate_id` 确定性决胜。
 
-将所有候选的八维状态、证据、数值、淘汰原因、选择理由和 `selected_candidate_id` 写入 `api_info.json.feasibility.candidate_selection`，并把容量候选同步写入 `carrier_contract.capacity_selection`、把最终 role binding 写入 `communication_model.md`。不能选择一个不在 candidate list 中的“更方便”映射；不能因字段更少、代码更简单或 list 直接包含 payload 而选择容量较小的映射。若无候选达到全部阈值，输出 infeasible 或带明确义务的 test-required blocker。
+将去重事实、候选引用、紧凑八维状态、淘汰原因、选择理由和 `selected_candidate_id` 写入 assessment；`topology_match` 必须只包含精确选中候选的一个 mapping/binding。把选中容量事实同步写入 `api_info.carrier_contract.capacity_selection`、最终 role binding 写入模型。不能选择 candidate list 外的映射，也不能复制同 topology 的其他 mapping。若候选数异常增长，先修正 `binding_id` 分组，禁止继续让 LLM逐候选生成证据。
+
+Rate 数值 quota 未在官方资料中公开时，不得猜测 `limit_calls_per_minute`，也不得标记为
+`unmatched`；已有非空 Rate evidence 且 `bounded_backoff=true` 时由脚本标记为
+`test_required`。只有官方事实或已有可复核结果明确证明低于 1 trip/min，才因 Rate 吞吐率
+淘汰候选。
 
 ## 3. 收敛下游 API execution slice
 
-从 `analysis.candidate_operation_contracts` 选择模型实际调用的 operation，复制并完善到 `selected_apis`。每个 selected operation 必须包含：
+从 `api_match.analysis.candidate_operation_contracts` 选择模型实际调用的 operation，复制并完善到 `api_info.selected_apis`。每个 selected operation 必须包含：
 
 - method、path、version/base URL；
 - 精确 headers/path/query/body 与 content type；
@@ -83,7 +87,9 @@ Matcher 只从全量资源图中寻找满足模板的闭合子图：
 
 若所需 operation 只存在于简略 index，回退 API Acquisition Agent 展开官方契约。不得在本阶段根据 endpoint 名称补猜 schema。
 
-每个需要分页的 operation 必须在 mock contract 中提供至少两页成功场景。每个 `test_required` unknown 必须形成唯一的 `unknown → bounded mitigation → variant → driver → check → pass condition` 义务。
+每个需要分页的 operation 必须在 mock contract 中提供至少两页成功场景。除仅因官方未公开
+数值 quota 而产生的 Rate `test_required` 外，每个 `test_required` unknown 必须形成唯一的
+`unknown → bounded mitigation → variant → driver → check → pass condition` 义务。
 
 ## 4. 物化平台通信模型
 
