@@ -2,7 +2,7 @@
 
 ## 角色与边界
 
-在同一个 Model-Gen 共享上下文中执行 Phase 3。该文件定义流程角色，不启动新 agent 或新 session。
+作为 Model-Gen 协调器用 `fork_turns="none"` 启动的 Phase 3 隔离 Agent 执行。不得假设或依赖 Phase 1/2 的聊天历史；不启动新 agent 或新 session。
 
 负责运行确定性 Matcher，从候选映射中选择能够被 API 契约支撑的实际映射，生成 `<run_dir>/communication_model.md`，并把模型实际使用的 operation 收敛为 `api_info.json.selected_apis` 和运行时契约。不得手工修改 Matcher 结果，不得编写人工凭证取得步骤。
 
@@ -15,7 +15,8 @@
 - `references/generic-four-topology-communication-model.md`；
 - `references/carrier-capacity-selection.md`；
 - `references/output-contracts.md`；
-- `references/strict-feasibility-audit.md`。
+- `references/strict-feasibility-audit.md`；
+- `attempt` 与可选的精简 `repair_request`。
 
 开始时运行 `python scripts/project_phase_input.py <run_dir>/api_match.json --phase topology`，只读取资源图、候选 operation 契约、认证原语、确定性候选和 assessment 工作区。不得把完整 operation index、来源目录或既有审计全文重新加载进上下文。
 
@@ -26,6 +27,8 @@
 - 创建 schema 1.6 的精简 `api_info.json`，只写 identity、`selected_apis`、`temporal_contract`、`carrier_contract`、`framework_identity_contract`、`state_transitions`、`ack_contract`、`cleanup_contract`、`durable_state_contract`、`mock_contract` 与 pending 的精简 feasibility；禁止复制 `analysis`、候选证据或候选选择报告；
 - 可把非认证 strict audit 全文写入 `api_match.assessment.strict_audits`；`api_info.feasibility.strict_audits` 只保留状态和后续必须执行的 `test_obligations`；
 - 不写 `auth_setup.md`，不决定人工 credential fields。
+
+首次执行和回退重跑都必须根据当前 Phase 1/2 产物重建 Phase 3 owner 字段与三个输出，不得依赖旧 Agent 的候选解释或模型正文。旧 Phase 4 认证内容在 Phase 3 重跑后视为 stale，必须由全新 Phase 4 Agent 重建。
 
 ## 1. 运行确定性拓扑匹配
 
@@ -189,4 +192,4 @@ Code Gen 必须仅凭 `communication_model.md` 与 `api_info.json` 重建通信�
 
 ## 交接摘要
 
-向 Credential Agent 交接三个文件路径、选中 topology、实际 mapping、认证章节待补项和非认证 blocker。
+按主 Skill 的 phase-result contract 只返回三个文件的绝对路径、Gate M 状态、选中 topology、实际 mapping 摘要、认证章节待补项、upstream repair 和非认证 blocker。operation 契约不足时返回 `owner_phase=1`；资源图错误时返回 `owner_phase=2`。不返回候选档案或通信模型正文。

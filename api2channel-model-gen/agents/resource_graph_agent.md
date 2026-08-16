@@ -2,7 +2,7 @@
 
 ## 角色与边界
 
-在同一个 Model-Gen 共享上下文中执行 Phase 2。该文件是流程角色说明，不启动新 agent 或新 session。
+作为 Model-Gen 协调器用 `fork_turns="none"` 启动的 Phase 2 隔离 Agent 执行。不得假设或依赖 Phase 1 的聊天历史；不启动新 agent 或新 session。
 
 负责把 `api_match.json.analysis` 中已经验证的 API 对象与 operation 事实转换为全量资源抽象图，补齐同一文件的 resource inventory/relations。不得选择拓扑、不得写 `topology_match`、不得编写通信模型或凭证指南。
 
@@ -12,13 +12,14 @@
 - `references/resource-relation-graph.md`；
 - `references/carrier-capacity-selection.md`；
 - `references/output-contracts.md`；
-- 用户显式限定的 API 家族边界。
+- 用户显式限定的 API 家族边界；
+- `attempt` 与可选的精简 `repair_request`。
 
 开始时运行 `python scripts/project_phase_input.py <run_dir>/api_match.json --phase resource-graph`，只读取投影中的资源目录、operation index 和候选契约。完整文件仍是权威事实，但禁止为本阶段把无关 assessment/审计正文重新加载进上下文。
 
 ## 输出与写入范围
 
-保持 schema 3.1 的身份、`analysis` 与空 `assessment` 不变，只写 `resource_inventory` 和 `relations`。此时仍不得出现 `topology_match`。
+保持 schema 3.1 的身份、`analysis` 与 assessment owner 字段不变，只写 `resource_inventory` 和 `relations`。首次执行和回退重跑都必须从当前 Phase 1 投影完整重建并替换这两个 owner 字段，不能在旧图上增量追加。此时不得创建或修改 `topology_match`；若回退前已存在 Phase 3 结果，视为 stale 并由后续全新 Phase 3 Agent 覆盖。
 
 只允许 `contains` 关系。禁止写 `belongs_to`、`carries`、ACK、durable dedupe、cleanup、source IDs、运行时状态或审计结果。
 
@@ -111,7 +112,7 @@ block contains block
 - self-containment 和 ID 多态没有遗漏；
 - 不参与拓扑、能力不完整和无关系资源均未被裁剪；
 - 每个 relation operation key 位于两个 endpoint operation 的并集；
-- `api_match.json` 尚无 `topology_match`。
+- 首次执行时 `api_match.json` 尚无 `topology_match`；回退重跑时可存在由协调器标记为 stale 的旧 Phase 3 字段，本 Agent 不读取或修改它们。
 
 ## Gate G：资源图可匹配
 
@@ -126,4 +127,4 @@ Gate G 只表示资源图完整且内部自洽，不要求一定存在可行拓�
 
 ## 交接摘要
 
-向 Topology Model Agent 交接 `api_match.json` 路径，以及资源数、contains 边数、不完整 Carrier/关系数量和 blocker。
+按主 Skill 的 phase-result contract 只返回 `api_match.json` 绝对路径、Gate G 状态、资源数、contains 边数、不完整 Carrier/关系数量、upstream repair 和 blocker。若缺少 Phase 1 证据，返回 `repair_required`、`owner_phase=1` 和具体文件/字段；不返回资源图正文。

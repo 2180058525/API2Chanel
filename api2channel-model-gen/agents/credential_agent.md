@@ -2,7 +2,7 @@
 
 ## 角色与边界
 
-在同一个 Model-Gen 共享上下文中执行 Phase 4。该文件定义最后一个流程角色，不启动新 agent 或新 session。
+作为 Model-Gen 协调器用 `fork_turns="none"` 启动的 Phase 4 隔离 Agent 执行。不得假设或依赖 Phase 1-3 的聊天历史；不启动新 agent 或新 session。
 
 负责证明凭证闭包、最小化人工配置、创建 `<run_dir>/auth_setup.md`，把凭证取得后的程序化认证过程写入 `api_info.json` 和已有 `communication_model.md`，最后执行跨产物可行性审计与 Validator。
 
@@ -13,7 +13,8 @@
 - `<run_dir>/communication_model.md`；
 - `references/output-contracts.md`；
 - `references/strict-feasibility-audit.md`；
-- API Acquisition Agent 已记录的官方认证原语和官方 URL。
+- API Acquisition Agent 已记录的官方认证原语和官方 URL；
+- `attempt` 与可选的精简 `repair_request`。
 
 不得把 `auth_setup.md` 当作代码契约。Runtime authentication 必须写入 `api_info.json.auth.credential_use_contract` 和 `communication_model.md`。
 
@@ -197,4 +198,4 @@ audits matched、conditional audit 合法、四产物一致且 Validator 为 0 �
 
 ## 最终返回
 
-返回 status、feasibility tier、topology、Validator 退出码、四个绝对路径和 blockers；不复制凭证或大段契约正文。
+按主 Skill 的 phase-result contract 返回 Gate C 状态、feasibility tier、topology、Validator 退出码、四个绝对路径、upstream repair 和 blockers；不复制凭证或大段契约正文。认证 primitive 不足时返回 `owner_phase=1`，runtime slice 错误时返回 `owner_phase=3`，不得直接修改这些 owner 字段。

@@ -2,9 +2,14 @@
 
 ## 核心原则
 
-四个流程在同一上下文中串行执行，但只通过落盘产物交接。`api_match.json` 是研究、全候选
-与评估归档；`api_info.json` 是选中信道的运行时和测试契约。后续流程不得把上游缺口静默
-补成事实。
+四个流程由协调器在四个全新隔离上下文中串行执行，只通过落盘产物和精简阶段结果交接。
+每次首次执行或回退重试都使用 `fork_turns="none"` 创建新 Agent，不复用旧 Agent，也不把
+网页摘录、推理或工具输出复制到下一上下文。`api_match.json` 是研究、全候选与评估归档；
+`api_info.json` 是选中信道的运行时和测试契约。后续流程不得把上游缺口静默补成事实。
+
+协调器只传递绝对路径、短输入元数据和可选 repair request；Phase Agent 必须重新读取自己的
+指导文件和声明的输入产物。同一时刻只允许一个 Agent 写 `run_dir`。阶段返回只包含 phase、
+attempt、status、gate、artifact paths、upstream repair 和 blockers，不创建第五个发布产物。
 
 ## Phase 1：API Acquisition
 
@@ -54,3 +59,11 @@ Mock contract 和 pending feasibility；不得复制 analysis 或候选评估。
 
 任一上游字段变化后，必须重跑其后全部受影响流程与 Validator。四个最终产物必须同时存在，
 但 Code Gen 与 Mocking 只消费 `communication_model.md` 和 `api_info.json`。
+
+回退时，发现缺陷的 Agent 返回 `repair_required` 并指出 owner Phase、具体文件/字段和最小证据；
+它不得修改 owner 字段。协调器启动全新 owner Agent 修复，再为 owner 之后的每个 Phase 启动
+新的隔离 Agent。受影响的旧下游产物在完整重跑前一律视为 stale。同一
+owner/field/evidence 修复一次后仍重复出现时停止自动回退并返回 blocked，避免无界重试。
+
+Phase 1-3 的不可行事实写入 owner 产物和 blockers，但只要阶段结构门禁通过就以 pass 继续，
+由 Phase 4 形成最终 infeasible 结论和完整四文件。无法安全形成 owner 产物才返回 blocked。

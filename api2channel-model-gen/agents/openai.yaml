@@ -1,4 +1,4 @@
 interface:
   display_name: "API2Channel-Model-Gen"
-  short_description: "以最小语义Binding和八能力筛选API通信信道"
-  default_prompt: "Use $api2channel-model-gen to verify platform APIs, build the resource graph, enumerate minimal semantic carrier bindings, reuse shared capability facts, select one exact channel, and publish compact runtime and authentication contracts."
+  short_description: "以隔离阶段、最小语义Binding和八能力筛选API通信信道"
+  default_prompt: "Use $api2channel-model-gen to run API acquisition, resource graph construction, topology modeling, and credential closure in fresh isolated phase agents, then publish the four validated contracts."

@@ -1,17 +1,18 @@
 ---
 name: api2channel-model-gen
-description: 从平台名称、官方 API 文档 URL 或文档文本生成 API2Channel 第一阶段四个交付物。使用同一共享上下文中的四个流程 Agent 指导，依次执行 APIs.guru 优先且官网复核的 API 获取、全量资源与 contains 关系抽象、确定性拓扑匹配与通信模型物化、凭证/人工配置与运行时认证闭包，输出 api_info.json、api_match.json、communication_model.md 和 auth_setup.md。用于为 API2Channel-Code-Gen 与 API2Channel-Mocking 准备经验证的模型契约；不生成代码、不编译、不部署，也不启动内部子 agent。
+description: 从平台名称、官方 API 文档 URL 或文档文本生成 API2Channel 第一阶段四个交付物。由轻量协调器为 API 获取、资源图、拓扑模型、凭证闭包依次启动全新隔离 Agent，仅通过落盘契约和精简阶段结果交接，输出 api_info.json、api_match.json、communication_model.md 和 auth_setup.md。用于为 API2Channel-Code-Gen 与 API2Channel-Mocking 准备经验证的模型契约；不生成代码、不编译、不部署。
 ---
 
 # API2Channel Model Gen
 
-根据可验证的平台 API 事实生成完整通信模型包。借鉴多 Agent 流水线的职责拆分方式，为每个流程提供独立指导文件；所有流程仍由同一个 Model-Gen 执行主体在一个连续上下文中串行完成。
+根据可验证的平台 API 事实生成完整通信模型包。Model-Gen parent 只负责顺序、门禁和回退；每个 Phase 由一个不继承 parent 历史的全新 Agent 执行，详细事实只通过文件契约交接。
 
 ## IRON RULE：执行边界
 
 - 允许调用本地 `openapi-directory` MCP、搜索当前官方 API 文档、读取官方 SDK/schema；
 - 允许创建并验证四个模型产物，运行 bundled matcher/validator；
-- 禁止启动 subagent、child agent、新 session 或用隔离上下文执行内部流程；
+- 必须按 Phase 1→4 串行启动四个隔离 Agent；每次调用使用 `fork_turns="none"`，不得用同一上下文中的角色标签模拟隔离；
+- 同一时刻只允许一个 Phase Agent 写入 `run_dir`；Phase Agent 禁止再启动 child agent 或新 session；
 - 禁止生成 Listener/Connector 源码；
 - 禁止运行 Go/C++ 编译、mock e2e、部署或写入 AdaptixC2 源码树；
 - 即使不可行也必须生成四个文件，并保留真实 blockers。
@@ -29,20 +30,20 @@ description: 从平台名称、官方 API 文档 URL 或文档文本生成 API2C
 <run_dir>/auth_setup.md
 ```
 
-Markdown 使用简体中文；官方字段名、endpoint、operation key 和产品名保持原样。不得创建额外 phase handoff 文件。
+Markdown 使用简体中文；官方字段名、endpoint、operation key 和产品名保持原样。不得创建额外 phase handoff 文件；阶段状态以精简 Agent 返回值交给协调器，不作为第五个发布产物落盘。
 
 ## Process Agent Team
 
-这里的 Agent 是共享上下文中的流程说明，不是新的执行主体。
+每一行对应一个真实的隔离执行主体。协调器只向 Agent 传递用户输入摘要、绝对 `skill_dir`、绝对 `run_dir`、对应指导文件路径、允许读取的产物路径和可选修复请求；禁止复制上游文件正文到 prompt。
 
 | Phase | Agent 指导文件 | 核心职责 | 主要输出 |
 |---|---|---|---|
 | 1 | [`agents/api_acquisition_agent.md`](agents/api_acquisition_agent.md) | APIs.guru 发现、官网时效性复核、完整 API 证据与 operation 契约 | 创建 `api_match.json` 的身份与 `analysis` |
-| 2 | [`agents/resource_graph_agent.md`](agents/resource_graph_agent.md) | 全量资源、角色属性和全部直接 `contains` 关系抽象 | 追加资源图与关系 |
+| 2 | [`agents/resource_graph_agent.md`](agents/resource_graph_agent.md) | 全量资源、角色属性和全部直接 `contains` 关系抽象 | 重建资源图与关系 |
 | 3 | [`agents/topology_model_agent.md`](agents/topology_model_agent.md) | 全候选拓扑匹配、八能力筛选、通信模型与 runtime slice | 写 `assessment/topology_match`，创建精简 `api_info.json` 与模型 |
 | 4 | [`agents/credential_agent.md`](agents/credential_agent.md) | 凭证闭包、人工配置、运行时认证回写和最终严格审计 | 创建 `auth_setup.md`，写完整审计与精简 feasibility |
 
-进入每个 Phase 前完整读取对应 Agent 文件。Agent 文件中的输入、写入边界、Gate、回退和禁止事项具有约束力。
+协调器开始调度前完整读取四份 Agent 文件以掌握边界；每个隔离 Agent 启动后还必须在自己的上下文中完整读取对应指导文件。Agent 文件中的输入、写入边界、Gate、回退和禁止事项具有约束力。
 
 ## 公共参考路由
 
@@ -54,13 +55,62 @@ Markdown 使用简体中文；官方字段名、endpoint、operation key 和产�
 
 只在对应 Phase 加载所需详细参考，避免一次性把全部长文档塞入上下文。
 
-## 共享上下文执行语义
+## 隔离上下文执行语义
 
-1. 只使用一个 Model-Gen context，按 Phase 1→4 顺序加载四份 Agent 指导。
-2. 每个 Agent 开始时重新读取声明的上游文件；落盘文件是交接事实的权威来源。
-3. “相对独立”表示流程不依赖未落盘的隐含结论，不表示上下文隔离。
-4. 后续 Agent 只能写入字段矩阵允许的范围；需要修正上游事实时显式回退并重跑受影响 Phase。
-5. 不使用角色扮演绕开边界，不声称已派生或调用独立 Agent。
+1. Model-Gen parent 是轻量协调器，不执行 API 调研、资源抽象、拓扑选择或凭证分析。
+2. 按 Phase 1→4 顺序调用 `spawn_agent`；每次使用 `fork_turns="none"`，等待当前 Agent 完成并通过门禁后才启动下一 Agent。
+3. 每次首次执行或回退重试都创建全新 Agent。禁止复用已有 Phase Agent，禁止把前一 Agent 的推理、网页摘录、工具输出或长摘要复制给下一 Agent。
+4. 每个 Agent 只从 prompt 中获得路径和短任务元数据；开始时重新读取自己的指导文件、声明的上游产物和 phase-specific projection。落盘文件是唯一权威事实。
+5. 后续 Agent 只能写入字段矩阵允许的范围。发现上游缺陷时停止写入，返回 `repair_required`，不得在自己的上下文中静默修补 owner 字段。
+6. 同一时刻只运行一个 Phase Agent，避免并发写同一产物。协调器只读取精简阶段结果、文件存在性和 Validator 退出码，不加载完整 API 文档、研究归档或通信模型正文。
+7. 一个 Phase 的新尝试必须从当前上游落盘产物重建其 owner 字段；旧的下游产物在受影响 Phase 全部重跑前视为 stale，不得发布。
+8. 如果当前运行环境不能创建 `fork_turns="none"` 的新 Agent，返回 `blocked`；禁止静默退回共享上下文执行。
+
+用户直接提供大段文档文本时，协调器先把原文保存到工作区外的任务临时文件，只向 Phase 1
+传递该绝对路径，并在 Model-Gen 结束后删除临时文件。短平台名和 URL 可直接放入
+`platform_input`；不得把大段文档正文复制进 Agent prompt。
+
+### 隔离 Agent 调用模板
+
+每个 Phase 使用独立任务名，并将以下信息写入新 Agent prompt：
+
+```text
+Use the API2Channel Model-Gen phase guidance at <absolute agent.md>.
+skill_dir: <absolute api2channel-model-gen directory>
+run_dir: <absolute run directory>
+phase: <1|2|3|4>
+attempt: <positive integer>
+platform_input: <platform plus optional URL/file paths; no copied document body>
+allowed_inputs:
+  - <absolute artifact paths owned by upstream phases>
+repair_request: <none or compact owner/field/evidence summary>
+
+Run only this phase, do not spawn child agents, obey field ownership, and return only the phase-result contract.
+```
+
+Agent 必须返回：
+
+```text
+phase: <1|2|3|4>
+attempt: <int>
+status: pass | repair_required | infeasible | blocked
+gate: A | G | M | C
+artifacts:
+  - <absolute path>
+upstream_repair:
+  owner_phase: <1|2|3|null>
+  issue: <short item|null>
+  evidence: <file/field/validator summary|null>
+blockers:
+  - <short item>
+```
+
+详细证据必须留在 owner 产物中。`repair_required` 不等于 `infeasible`：协调器应按回退表调用全新 owner Agent，随后从 owner Phase 起顺序重跑全部下游 Phase。
+
+Phase 1-3 即使发现真实不可行事实，只要本 Phase 的 owner 产物结构完整，仍返回 `pass` 并把
+blocker 落盘，让后续 Phase 完成四文件不可行路径。只有 Phase 4 可返回最终 `infeasible`；
+无法安全形成 owner 产物时返回 `blocked`。同一 owner/field/evidence 的修复在全新重试后再次
+出现时停止自动循环并返回 `blocked`。
 
 ## Orchestration Workflow
 
@@ -69,25 +119,25 @@ Phase 0: INTAKE
   -> normalize platform, API family/version, run_dir, supplied docs
 
 Phase 1: API ACQUISITION
-  -> [api_acquisition_agent]
+  -> [fresh api_acquisition_agent / fork_turns=none]
   -> local APIs.guru MCP -> official freshness verification -> source branch
   -> api_match.json identity + analysis
   -> Gate A
 
 Phase 2: RESOURCE GRAPH
-  -> [resource_graph_agent]
+  -> [fresh resource_graph_agent / fork_turns=none]
   -> complete resource inventory + all verified direct contains relations
-  -> append resource_inventory + relations
+  -> rebuild resource_inventory + relations
   -> Gate G
 
 Phase 3: TOPOLOGY & MODEL
-  -> [topology_model_agent]
+  -> [fresh topology_model_agent / fork_turns=none]
   -> deterministic matcher -> candidate mapping -> materialized lifecycle
   -> api_match.assessment/topology_match + communication_model.md + compact api_info runtime slice
   -> Gate M
 
 Phase 4: CREDENTIAL & FINAL AUDIT
-  -> [credential_agent]
+  -> [fresh credential_agent / fork_turns=none]
   -> credential acquisition/configuration + runtime authentication lifecycle
   -> auth_setup.md + api_info auth/feasibility + communication_model auth section
   -> Gate C
