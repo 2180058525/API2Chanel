@@ -1,9 +1,20 @@
 #!/usr/bin/env python3
-"""Infer one communication topology from a complete platform resource graph."""
+"""Enumerate every structural channel candidate in a platform resource graph.
+
+The public algorithm in this module does not select a winner.  A candidate is
+the exact tuple ``(topology, role_mapping, carrier_field_mappings)`` and gets a
+stable content-derived ``candidate_id``.  ``select_channel.py`` consumes the
+complete candidate set and performs the eight-capability filtering step.
+
+The legacy ``match`` function and ``--topology/--write`` CLI remain available
+so schema-2.1 artifacts and ``validate_api_match.py`` stay reproducible while
+the first-stage workflow migrates to the two-algorithm interface.
+"""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import json
 import sys
@@ -14,6 +25,7 @@ from typing import Any
 SCHEMA_VERSION = "2.1"
 GENERATED_FIELD = "topology_match"
 BASE_FIELDS = ("schema_version", "platform", "resource_inventory", "relations")
+CANDIDATE_SET_SCHEMA_VERSION = "1.0"
 
 
 def load_object(path: Path) -> dict[str, Any]:
@@ -54,6 +66,24 @@ def edge_satisfies(
     return any(
         required_capabilities <= strings(relation.get("capabilities"))
         for relation in index.get((source, target, "contains"), [])
+    )
+
+
+def satisfying_edges(
+    index: dict[tuple[str, str, str], list[dict[str, Any]]],
+    source: str,
+    target: str,
+    required_capabilities: set[str],
+) -> list[dict[str, Any]]:
+    """Return deterministic structural evidence for one required edge."""
+    matches = [
+        relation
+        for relation in index.get((source, target, "contains"), [])
+        if required_capabilities <= strings(relation.get("capabilities"))
+    ]
+    return sorted(
+        matches,
+        key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True),
     )
 
 
@@ -283,6 +313,134 @@ def enumerate_topology_matches(
     return candidates
 
 
+def _candidate_identity(candidate: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "topology": candidate["topology"],
+        "role_mapping": candidate["role_mapping"],
+        "carrier_field_mappings": candidate["carrier_field_mappings"],
+    }
+
+
+def candidate_id(candidate: dict[str, Any]) -> str:
+    """Return a stable ID for an exact topology/mapping/binding tuple."""
+    canonical = json.dumps(
+        _candidate_identity(candidate),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return "cand_" + hashlib.sha256(canonical).hexdigest()[:16]
+
+
+def enumerate_channel_candidates(
+    data: dict[str, Any], templates: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Flatten all topology groups into exact, independently auditable candidates."""
+    grouped = enumerate_topology_matches(data, templates)
+    inventory = {
+        resource["resource"]: resource for resource in data["resource_inventory"]
+    }
+    relation_by_edge = relation_index(data["relations"])
+    template_by_name = {item["name"]: item for item in templates["topologies"]}
+    topology_rank = {
+        name: rank for rank, name in enumerate(templates["selection_order"])
+    }
+    required_capabilities = set(
+        templates["global_requirements"]["contains_capabilities"]
+    )
+
+    results: list[dict[str, Any]] = []
+    seen_ids: dict[str, dict[str, Any]] = {}
+    for topology_group in grouped:
+        topology_name = topology_group["topology"]
+        template = template_by_name[topology_name]
+        for mapping in topology_group["candidate_mappings"]:
+            role_mapping = {
+                role: mapping[role]
+                for role in template["roles"]
+            }
+            carrier_resource = inventory[role_mapping["carrier"]]
+            operation_groups = {
+                group: sorted(strings(carrier_resource["carrier_operations"].get(group)))
+                for group in templates["global_requirements"].get(
+                    "carrier_operation_groups", ["create", "list", "get"]
+                )
+            }
+            contains_edges: list[dict[str, Any]] = []
+            for source_role, target_role in template["required_contains"]:
+                source_resource = role_mapping[source_role]
+                target_resource = role_mapping[target_role]
+                edge_evidence = satisfying_edges(
+                    relation_by_edge,
+                    source_resource,
+                    target_resource,
+                    required_capabilities,
+                )
+                contains_edges.append(
+                    {
+                        "source_role": source_role,
+                        "target_role": target_role,
+                        "source_resource": source_resource,
+                        "target_resource": target_resource,
+                        "operation_keys": sorted(
+                            set().union(
+                                *(strings(item.get("operation_keys")) for item in edge_evidence)
+                            )
+                        ),
+                        "capabilities": sorted(required_capabilities),
+                    }
+                )
+
+            exact_candidate = {
+                "topology": topology_name,
+                "topology_rank": topology_rank[topology_name],
+                "role_mapping": role_mapping,
+                "carrier_field_mappings": mapping["carrier_field_mappings"],
+                "required_logical_fields": sorted(
+                    template["required_carrier_fields"]
+                ),
+                "operation_groups": operation_groups,
+                "contains_edges": contains_edges,
+            }
+            exact_candidate["candidate_id"] = candidate_id(exact_candidate)
+            prior = seen_ids.get(exact_candidate["candidate_id"])
+            if prior is not None and _candidate_identity(prior) != _candidate_identity(
+                exact_candidate
+            ):
+                raise ValueError(
+                    f"candidate ID collision: {exact_candidate['candidate_id']}"
+                )
+            if prior is None:
+                seen_ids[exact_candidate["candidate_id"]] = exact_candidate
+                results.append(exact_candidate)
+
+    return sorted(
+        results,
+        key=lambda item: (item["topology_rank"], item["candidate_id"]),
+    )
+
+
+def build_candidate_document(
+    data: dict[str, Any], templates: dict[str, Any]
+) -> dict[str, Any]:
+    """Build Algorithm 1's complete, deterministic output document."""
+    candidates = enumerate_channel_candidates(data, templates)
+    return {
+        "schema_version": CANDIDATE_SET_SCHEMA_VERSION,
+        "platform": data["platform"],
+        "source_api_match_schema_version": data["schema_version"],
+        "candidate_count": len(candidates),
+        "candidates": candidates,
+        "blockers": []
+        if candidates
+        else [
+            "no topology satisfies the resource roles, contains edges, and Carrier "
+            "create/list/get/field mapping"
+        ],
+        "generated_by": "deterministic_topology_candidate_enumerator",
+    }
+
+
 def match(
     data: dict[str, Any],
     templates: dict[str, Any],
@@ -338,9 +496,14 @@ def main() -> int:
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--force", action="store_true")
     parser.add_argument(
+        "--output",
+        type=Path,
+        help="optional temporary path for the complete candidate-set JSON",
+    )
+    parser.add_argument(
         "--list-candidates",
         action="store_true",
-        help="print all structurally feasible topology/mapping candidates",
+        help="compatibility alias; complete candidates are now the default output",
     )
     parser.add_argument(
         "--topology",
@@ -351,26 +514,18 @@ def main() -> int:
     try:
         data = load_object(args.api_match)
         templates = load_object(args.templates)
-        if not args.force and GENERATED_FIELD in data:
+        if args.write and not args.force and GENERATED_FIELD in data:
             raise ValueError(
                 "input already contains topology_match; use --force to replace it"
             )
-        if args.list_candidates:
-            if args.write or args.topology:
-                raise ValueError("--list-candidates cannot be combined with --write/--topology")
-            candidates = enumerate_topology_matches(data, templates)
-            print(
-                json.dumps(
-                    {"topology_candidates": candidates}, ensure_ascii=False, indent=2
-                )
-            )
-            return 0 if candidates else 2
-        result = match(data, templates, args.topology)
         if args.write:
+            if args.output or args.list_candidates:
+                raise ValueError("--write cannot be combined with --output/--list-candidates")
+            result = match(data, templates, args.topology)
             if result["topology"] is not None and not args.topology:
                 raise ValueError(
                     "--write requires --topology after global capacity comparison; "
-                    "run --list-candidates first"
+                    "run select_channel.py first"
                 )
             output = {field: data[field] for field in BASE_FIELDS}
             output[GENERATED_FIELD] = result
@@ -378,9 +533,17 @@ def main() -> int:
                 json.dumps(output, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
+            return 0 if result["topology"] else 2
+
+        if args.topology:
+            raise ValueError("--topology is only valid with legacy --write")
+        document = build_candidate_document(data, templates)
+        rendered = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+        if args.output:
+            args.output.write_text(rendered, encoding="utf-8")
         else:
-            print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0 if result["topology"] else 2
+            print(rendered, end="")
+        return 0 if document["candidates"] else 2
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
         print(f"MATCH ERROR: {exc}", file=sys.stderr)
         return 1

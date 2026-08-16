@@ -21,7 +21,7 @@
 12. ACK、去重与交付保证
 13. 失败恢复
 14. Heartbeat、并发与流控
-15. Generation、TTL 与清理
+15. Watermark、AgentID、TTL 与清理
 16. Credential 与自动 provisioning
 17. API 映射契约
 18. Mock contract
@@ -45,13 +45,44 @@ Generic Four-Topology Resource Communication Model
 - 平台 resource ID 是物理消息 ID；
 - `msg_id` 是逻辑消息/chunk-set ID；
 - 真实 Adaptix `agent_id` 是唯一逻辑 Agent 身份；
-- `generation` 是资源代次，不是 connection ID；
-- Receiver durable commit 后 ACK；
-- ACK 优先映射为 receiver delete/trash；平台只能 update/mark 时必须证明其终态可过滤且幂等；物理 ACK 不可用或失败时使用持久化逻辑 ACK；
-- 所有 outbox、inbox、assembly、delivery、cleanup 和 checkpoint 状态持久化；
-- 提供 at-least-once discovery 与 durable idempotent delivery，不宣称无法证明的 exactly-once。
+- `listener_id` 是由 `ListenerData.Watermark` 保存并经框架 `TransportProfile.Watermark` 传递的稳定 Listener Watermark；
+- Receiver 在当前 Listener 生命周期内写入 delivery record 后 ACK；
+- ACK 优先映射为 receiver delete/trash；平台只能 update/mark 时必须证明其终态可过滤且幂等；物理 ACK 不可用或失败时仅使用进程内逻辑 ACK；
+- Listener 的 outbox、inbox、assembly、delivery、cleanup 和 checkpoint 状态只要求在当前进程内保持；Listener 重启后可丢弃这些状态，但不得改变仍在运行 Agent 的 Watermark/AgentID 身份；
+- 提供持续 polling 的 at-least-once discovery 与幂等交付。Listener/服务器重启后，Agent 使用同一 Watermark 和当前运行时 AgentID 继续 poll，Listener 在下一次有效请求上恢复运行态。
 
-四种拓扑只改变 Agent 和 Direction 分区的物化位置，不改变 Envelope、消息生命周期和恢复语义。
+四种拓扑只改变 Agent 和 Direction 分区的物化位置，不改变 Envelope、消息生命周期和基于稳定身份的恢复语义。
+
+### 1.1 AdaptixC2 Beacon HTTP 的 Watermark 传输与使用
+
+`listener_id` 不是可由协议实现猜测、配置或替代的普通字符串。物化模型必须使用下列已验证的
+AdaptixC2 Beacon HTTP 传输链路，并分别写出 Listener 与 Connector 的实际取值位置：
+
+```text
+Listener 在 ListenerData.Watermark 提供稳定 Watermark（或框架已有注入值）
+→ Teamserver 保留/索引该值；仅在缺失或非法时生成
+→ TsListenerGetProfile() 返回 (watermark, profile)
+→ BuildProfile.ListenerProfiles[].TransportProfile{Watermark, Profile}
+→ Beacon GenerateProfiles 将 Watermark 按 16 进制解析为 32-bit 值并写入 profile packing
+→ AgentConfig 先 Unpack32() 到 listener_type，再解包协议 profile
+→ Connector::SetProfile 将 agent->config->listener_type 格式化为 8 位小写十六进制 listener_id
+```
+
+官方 HTTP 实现中的事实边界如下：
+
+- `TsListenerStart` 在 Listener 插件 `Create` 返回 `ListenerData` 后才验证或补生成 Watermark，并将它保存在 Teamserver 的 Listener 记录中；因此外部 Go Listener 的 `Create(name, config, custom)` 与无参数 `Start()` **不会自动收到**Teamserver 在空值时补生成的值。
+- Agent 构建时，`TsListenerGetProfile` 从该 Teamserver 记录读取 Watermark；`TransportProfile.Watermark` 不属于 Listener JSON profile。
+- Beacon HTTP 的 `GenerateProfiles` 将该 8 位十六进制值解析为整数并作为公共 profile packing 的 `listener_type` 槽位写入。`AgentConfig` 在 `BEACON_HTTP` 分支，以及新协议的 `ProfileGeneric` 回退分支中，都先解包这个 `ULONG listener_type`；`ProfileGeneric.data` 只包含平台配置 JSON，不含 Watermark。
+- Connector 必须在 `SetProfile` 前确认 `agent` 与 `agent->config` 可用，唯一从 `agent->config->listener_type` 派生 `listener_id`，并格式化为 `%08x` 小写十六进制。不得从 beat 密文字节、`ProfileGeneric.data`、平台对象 ID、`protocol`、Listener 名称或 operator 字段派生。
+
+每个已物化模型必须声明 Listener 侧取得相同 Watermark 的合法生命周期，以及该值在首次平台操作前可用的时序。只允许二选一：
+
+1. 已证明的框架注入/查询接口提供已保存值；或
+2. 外部 Listener 在首次 `Create` 安全生成有效的 8 位小写十六进制值，作为私有 `customData.listener_watermark` 持久化，并在 `Create` 与 `Edit` 的 `ListenerData.Watermark` 返回；恢复 `customData` 时必须原样恢复并返回，绝不重新生成。
+
+第二条使 Teamserver 直接保存并向 Agent 传递同一值；它不要求修改框架，也不把 Watermark 放入 operator 配置或 `GetProfile()` JSON。只有两条都无法实现时才报告 `framework_listener_watermark_lifecycle` blocker；不得把 `protocol`、配置字段、平台 ID、未持久化随机值或 `beat` 冒充 `listener_id`，也不得仅因 Agent 已能取得 Watermark 而进入 Code Gen。
+
+当前源码证据：`AdaptixServer/core/server/ts_listeners.go`（Watermark 分配与保存）、`core/server/ts_agent_builder.go`（构造 `TransportProfile`）、`extenders/beacon_agent/pl_main.go`（HTTP profile packing）以及 `extenders/beacon_agent/src_beacon/beacon/AgentConfig.cpp`（`listener_type` 解包）。
 
 ## 2. 统一角色与四种物化方式
 
@@ -84,7 +115,7 @@ listener_root
 - Envelope 仍重复包含 `agent_id` 和 `direction`，并与物理路径交叉校验；
 - 清理可以按 Agent/Direction 子树限定；
 - 该拓扑在完整匹配时通常优先。
-- 资源创建采用单写者：Agent 发现/创建 `agent_container` 与 `uplink_container`，Listener 在验证 uplink 中的 clienthello 后发现/创建 `downlink_container`；Listener 不创建 uplink，Agent 不创建 downlink。
+- 资源创建采用单写者：Agent 发现/创建 `agent_container` 与 `uplink_container`，Listener 在验证 uplink 中的有效 poll 后发现/创建 `downlink_container`；Listener 不创建 uplink，Agent 不创建 downlink。
 - create 返回后未被 list/search 看见只表示 discovery 延迟；创建方保存返回 ID、direct-get 并有界等待可见，非创建方只能重试发现，双方不得对同一 container 都执行 find-or-create。
 
 ### 2.2 Listener → Agent → Carrier
@@ -129,7 +160,7 @@ listener_root
 要求：
 
 - `agent_id` 与 `direction` 均编码；
-- 共享 scope 必须精确区分 protocol、generation、agent、direction、creator；
+- 共享 scope 必须精确区分 protocol、listener Watermark、agent、direction、creator；
 - 如果只能无界扫描整个租户普通资源，则不匹配；
 - 该拓扑的 durable dedupe、watermark、限流和 bounded residual cleanup 要求最高。
 
@@ -173,7 +204,6 @@ listener_root
   "v": 1,
   "protocol": "<protocol-namespace>",
   "listener_id": "<listener-logical-id>",
-  "generation": 0,
   "agent_id": "0123abcd",
   "direction": "agent_to_listener",
   "created_by": "agent",
@@ -199,8 +229,7 @@ listener_root
 |---|---|
 | `v` | 必须为已支持协议版本；未知 major 拒绝 |
 | `protocol` | exact namespace，用于隔离普通资源 |
-| `listener_id` | Listener 逻辑身份；不得使用平台 resource ID 替代 |
-| `generation` | 当前资源代次；旧代仅在明确 drain 窗口接受 |
+| `listener_id` | 框架 `TransportProfile.Watermark` 注入的具体 Listener 实例身份；不得使用平台 resource ID 替代 |
 | `agent_id` | 8 位小写十六进制真实 AgentID，由agent运行时动态随机生成 |
 | `direction` | `agent_to_listener` 或 `listener_to_agent` |
 | `created_by` | 必须与 direction 的单一 writer 一致 |
@@ -224,7 +253,7 @@ listener_root
 
 - 按字段名解析，不依赖 JSON 或平台字段顺序；
 - 拒绝缺字段、重复字段、错误类型、未知版本和越界数值；
-- exact-match protocol/listener/generation/agent/direction/creator/kind；
+- exact-match protocol/listener Watermark/agent/direction/creator/kind；
 - 将物化路径中的 Agent/Direction 与 Envelope 交叉验证；
 - Base64 严格解码，校验 `chunk_size` 与 `chunk_sha256`；
 - 同一逻辑消息的 total、payload size/hash、kind、correlation、creator 必须一致；
@@ -263,17 +292,16 @@ List 阶段至少获得 stable resource ID，并满足：
 
 平台同时提供 metadata 与正文/media/blob 等多个 payload surface 时，必须按 `carrier-capacity-selection.md` 比较全部候选；不要求 Code-Gen 同时实现多种方式，但选中的单 Carrier 安全原始容量必须至少为 10240 字节，满足安全硬条件后优先容量最大的 binding。payload 不需要 list-visible，bounded direct-get/download 是合法读取闭包。
 
-## 6. 持久化数据结构
+## 6. 当前 Listener 生命周期状态
 
-不得使用进程内 set/map 作为唯一事实源。可用 SQLite、事务数据库或等价 WAL store。
+Listener 可使用有界进程内 map/state 作为本次运行的唯一事实源；不得要求 SQLite、事务数据库、WAL store 或 Teamserver 扩展存储来恢复重启前的 Agent 会话。Agent 若需要本地临时文件或 checkpoint，必须在断连重上线时明确丢弃或自行处理，且不能成为 Listener 重启恢复的前提。
 
 ### 6.1 `scope_state`
 
 ```text
-listener_id PK
+listener_id (TransportProfile.Watermark) PK
 platform_scope_id
 selected_topology
-generation
 protocol_marker_hash
 credential_identity
 state
@@ -288,11 +316,9 @@ updated_at
 platform_agent_container_id nullable
 uplink_container_id nullable
 downlink_container_id nullable
-hello_msg_id
 status
 last_seen_at
 removed_at nullable
-generation
 ```
 
 未物化的 container ID 必须为 `null`，不得伪造。
@@ -377,7 +403,6 @@ last_full_reconciliation
 
 ```text
 (listener_id, agent_id) PK
-generation
 removed_at
 retention_until
 cleanup_state
@@ -400,15 +425,15 @@ cleanup_state
 Hello：
 
 1. Connector 从真实 Agent context 取得 `agent_id`；
-2. 持久化 hello outbox intent；
+2. 在当前 Connector 生命周期内记录 hello intent；
 3. 按模型的逐角色 `creation_owner` 创建或发现 Agent/Direction partition；
 4. 对 `listener_agent_direction_carrier`，Agent 依次发现/创建 agent container 与 uplink，禁止创建 downlink；
 5. Agent 在 uplink 创建 `kind=hello` Carrier，payload 为既定 encrypted beat；
 6. Listener 只发现既有 agent/uplink 并读取正确入站 partition，禁止补建 uplink；
 7. Listener 解码并验证 decrypted AgentID 与 Envelope/物理 partition 一致；
-8. durable commit registration；
-9. Listener 发现/创建 downlink 并创建 `server_hello`，`correlation_id=hello.msg_id`；
-10. Agent 只等待/发现 downlink，durable commit Active 后 ACK server_hello。
+8. 在当前 Listener 生命周期内提交 registration；
+9. Listener 发现/创建 downlink，并以 `protocol + listener_id + agent_id` 建立当前进程运行态；
+10. Agent 只等待/发现 downlink 并持续 poll；若等待、poll 或平台请求持续失败至断连阈值，按退避继续使用同一 Watermark 与当前 AgentID 重试，不生成新的协议会话字段。
 
 双方不得因为“看见资源”就认为对方已处理。
 
@@ -421,11 +446,11 @@ discover
 → route exact-match
 → read
 → validate envelope
-→ persist physical observation
-→ persist/decode chunk
+→ record physical observation in process
+→ record/decode chunk in process
 → assemble and hash
-→ upper-layer durable delivery
-→ commit delivered
+→ upper-layer delivery
+→ record delivered for this Listener lifetime
 → enqueue physical IDs for cleanup
 → ACK
 → commit cleanup completion
@@ -488,7 +513,7 @@ Poll domain：
 listener_root
 ```
 
-必须 exact-filter protocol、generation、agent_id、direction、created_by。没有服务端过滤时，只有在协议专用 scope、严格 high watermark、完整分页和 rate budget 均证明可行时匹配。
+必须 exact-filter protocol、listener_id(Watermark)、agent_id、direction、created_by。没有服务端过滤时，只有在协议专用 scope、严格 high watermark、完整分页和 rate budget 均证明可行时匹配。
 
 ## 10. 容量与分片
 
@@ -528,7 +553,7 @@ fits(n):
      and nesting_ok
 ```
 
-非末尾 chunk 选择 3 的倍数。必须记录 `N_exact`、`N_safe`、余量、瓶颈和有效利用率。完整 chunk set 只有在重组、hash 和上层 durable delivery 后整组 ACK。
+非末尾 chunk 选择 3 的倍数。必须记录 `N_exact`、`N_safe`、余量、瓶颈和有效利用率。完整 chunk set 只有在重组、hash、上层交付和本次 Listener 生命周期内 delivery record 写入后整组 ACK。
 
 ## 11. Pagination 与 checkpoint
 
@@ -540,13 +565,13 @@ fits(n):
 
 禁止把会因 delete 漂移的 raw offset 作为唯一 checkpoint。
 
-每个物理 poll domain 独立持久化 checkpoint。要求：
+每个物理 poll domain 在当前 Listener 生命周期内维护 checkpoint。要求：
 
 - 使用官方合法 page size；
 - 遍历所有后续页；
-- 达到轮次预算时持久 continuation，下轮继续；
-- checkpoint 不越过未持久化候选；
-- overlap、重复、乱序、eventual visibility 由 durable dedupe 处理；
+- 达到轮次预算时保存 continuation，下轮继续；
+- checkpoint 不越过未记录候选；
+- overlap、重复、乱序、eventual visibility 由进程内 dedupe 处理；
 - cursor expiry 回退到有界 overlap/full reconciliation；
 - 多 Agent 公平调度，不能让一个大 backlog 饿死其他 Agent。
 
@@ -555,11 +580,11 @@ fits(n):
 正常 ACK 顺序：
 
 ```text
-durable delivery commit
-→ cleanup_queue commit
+delivery record
+→ cleanup_queue record
 → delete/trash/update-mark
 → verify terminal response
-→ cleanup completion commit
+→ cleanup completion record
 ```
 
 若平台使用 update/mark 而非 delete：
@@ -573,42 +598,41 @@ durable delivery commit
 去重键：
 
 - physical：`(scope_id, platform_resource_id)`；
-- logical：`(protocol, listener_id, generation, agent_id, direction, msg_id)`；
+- logical：`(protocol, listener_id, agent_id, direction, msg_id)`；
 - chunk：logical + `chunk_index`。
 
 交付保证：
 
 ```text
-at-least-once discovery + durable idempotent delivery
+current-session at-least-once discovery + idempotent delivery
 ```
 
-除非平台、durable store 和上层处理可进入同一事务，否则不得写 exactly-once。
+除非平台、当前进程状态和上层处理可进入同一事务，否则不得写 exactly-once；更不得宣称 Listener 重启后的交付保证。
 
-## 13. 失败恢复
+## 13. 断连与 Listener 重启恢复
 
 Create timeout：
 
-1. create 前持久化 outbox；
+1. create 前记录本次会话 outbox；
 2. 保持原 `msg_id/chunk_index`；
 3. 使用 overlap list/search 重发现；
 4. 内容一致则绑定 physical ID；
 5. 无法确认时重试同一 intent；
 6. 相同 logical/chunk 但 hash 冲突时隔离；
-7. 完整交付后清理所有一致副本。
+7. 完整交付后清理所有一致副本；若 Listener/服务器已重启或连续请求失败到断连阈值，保留 Watermark 和当前 AgentID，按退避继续 poll。
 
-Crash 窗口：
+断连窗口：
 
-- delivery commit 前：重启后重新处理；
-- delivery commit 后、ACK 前：delivered 防止重复交付，只重试 cleanup；
-- ACK 后、completion 前：按官方 not-found/terminal state 幂等结束；
-- assembly 中途：从 bitmap/temp file 恢复；
-- cursor 丢失：overlap/full reconciliation。
+- Listener/服务器重启：仅 Listener 进程内记录失效；Agent 不改变身份或创建新的协议会话。下一次有效 poll 以同一 Watermark/AgentID 恢复运行态；
+- delivery record 后、ACK 前的进程内失败：仅在同一 Listener 仍存活时重试 cleanup；进程重启后重新分页并以稳定 ID/`msg_id` 去重；
+- ACK 后、completion 前：同一进程按官方 not-found/terminal state 幂等结束；
+- assembly 中途或 cursor 丢失：同一 Agent 进程可使用本地临时状态恢复；若不能恢复则继续在同一 Watermark/AgentID 范围内重新发现，不得要求 Listener 恢复内存状态。
 
 ## 14. Heartbeat、并发与流控
 
-Heartbeat 是独立空 payload Carrier。Listener durable 更新 tick 后 ACK。
+Heartbeat 是独立空 payload Carrier。Listener 在当前进程记录 tick 后 ACK。连续缺失 heartbeat 或可重试错误耗尽时，Agent 按退避继续以同一 Watermark/AgentID poll。
 
-每个 `(generation, agent_id, direction)` 只有一个逻辑 writer 和 receiver。多 Listener 并发需要共享 durable store 与 claim/lease/唯一约束；否则限制为 single active Listener。
+每个 `(listener_id, agent_id, direction)` 只有一个逻辑 writer 和 receiver。生成代码仅支持 single active Listener；Listener/服务器重启不改变该范围。
 
 必须定义：
 
@@ -622,25 +646,23 @@ Heartbeat 是独立空 payload Carrier。Listener durable 更新 tick 后 ACK。
 
 达到 high watermark 时暂停/降速发送，优先消费和 cleanup；降到 low watermark 后恢复。
 
-## 15. Generation、TTL 与清理
+## 15. Watermark、AgentID、TTL 与清理
 
-`generation` 用于 scope/container 轮换和旧代隔离：
+`listener_id` 使用框架 Watermark，`agent_id` 使用 Agent 进程启动时的运行时身份：
 
-1. 幂等创建或选择新 generation；
-2. 双方通过确定性规则 handover；
-3. 旧代进入 drain；
-4. 完成消息、assembly 和 cleanup；
-5. 到 deadline 后隔离/清理 orphan；
-6. 归档或删除旧物理分区。
+1. Agent 以 `listener_id + agent_id` 幂等创建或发现自己的平台范围；
+2. Listener 重启后通过下一次 poll 重新发现该范围；
+3. Agent 进程重启生成新的 AgentID，并使用新的范围；
+4. 旧 AgentID 的残留在 TTL 到期后按精确 marker 清理。
 
 所有物理 cleanup 必须 exact-match：
 
 ```text
-protocol + listener_id + generation + agent_id + direction + marker/parent
+protocol + listener_id + agent_id + direction + marker/parent
 ```
 
 删除 Agent 时先写 removed-agent tombstone，再停止 runtime，完整分页尝试清理该 Agent。
-无法删除的 Carrier 转为持久化逻辑 ACK，并由 TTL、generation、watermark、rotation、
+无法删除的 Carrier 转为本次进程内逻辑 ACK，并由 TTL、Watermark、AgentID、rotation、
 残留数量/字节上限和告警保持有界。禁止按模糊标题、substring 或 display name 删除；
 清除失败优于误删无关数据。
 
@@ -717,11 +739,11 @@ state = {
 - exact capacity boundary 与多 1 byte；
 -分页、overlap、duplicate、乱序和 cursor expiry；
 - create timeout before/after commit；
-- delivery commit 后 ACK 失败和重启；
-- ACK 成功后 completion 前 crash；
-- mixed Agent/direction/generation 与普通资源；
-- 优先物理 cleanup；失败时 durable dedupe 与 bounded residual cleanup；
-- durable store 重启恢复。
+- 当前会话 delivery record 后 ACK 失败，以及 Listener 重启后的稳定身份恢复；
+- ACK 成功后 completion 前的同进程失败；
+- mixed Listener Watermark/Agent/direction 与普通资源；
+- 优先物理 cleanup；失败时当前会话 dedupe 与 bounded residual cleanup；
+- Agent 断连后有界退避持续 poll；不得测试或要求 durable store 重启恢复。
 
 Mock 不得用隐藏 queue 绕过真实 create/list/get/ACK 路径。
 
@@ -737,10 +759,10 @@ Mock 不得用隐藏 queue 绕过真实 create/list/get/ACK 路径。
 - [ ] 使用真实 `agent_id`，无随机 connection ID。
 - [ ] Envelope 全字段有平台 request/list/get path。
 - [ ] chunk size 来自官方限制、真实 serializer、Base64 公式和边界测试。
-- [ ] 所有 poll domain 完整分页并持久 checkpoint。
-- [ ] outbox/inbox/assembly/delivered/cleanup/checkpoint 均持久化。
-- [ ] durable delivery 后才 ACK，chunk set 整组 ACK。
-- [ ] create timeout、duplicate、conflict 和 crash window 可恢复。
-- [ ] high/low watermark、TTL、generation handover、优先物理 cleanup 和有界残留完整。
+- [ ] 所有 poll domain 完整分页并维护当前进程 checkpoint。
+- [ ] outbox/inbox/assembly/delivered/cleanup/checkpoint 的存活范围明确为当前进程或 Agent 本地状态；Listener 重启不要求恢复。
+- [ ] 当前 Listener 生命周期内 delivery record 后才 ACK，chunk set 整组 ACK。
+- [ ] create timeout、duplicate、conflict 与断连窗口有界；Listener 重启后 Agent 持续 poll 恢复。
+- [ ] high/low watermark、TTL、按 AgentID 隔离、优先物理 cleanup 和有界残留完整。
 - [ ] credential 闭环成立，runtime-derived IDs 未变成人工输入。
-- [ ] mock 走真实 API-shaped 路径并覆盖持久化恢复。
+- [ ] mock 走真实 API-shaped 路径并覆盖 Agent 断连后的持续 polling 以及 Listener 重启后的自动恢复。

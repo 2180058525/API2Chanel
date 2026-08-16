@@ -111,8 +111,10 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
 - pagination、capacity、visibility-after-write、state effects；capacity 必须区分 exact limit 与 lower bound，记录证据等级和可执行 probe 义务；
 - 影响控制流的 401/403/404/409/429/5xx 等错误分类；
 - `required_scopes`：该 endpoint 官方 OR 语义授权 scope 列表（“at least one of the
-  following scopes”），每项为 scope 字符串加直接证据 URL。禁止把权限描述当 scope；
-  官方未声明授权 scope 时记录显式 unknown/blocker，不得猜测。
+  following scopes”），每项为 scope 字符串加直接证据 URL。禁止把权限描述当 scope。
+  只有官方认证文档明确说明该 API 不使用 authorization scope 时，记录
+  `scope_requirement=not_applicable`、`required_scopes=[]` 与直接 `scope_evidence_url`；
+  仅仅“没有找到 scope”必须记录 unknown/blocker，不得当作不适用。
 
 #### Scope 层级采集
 
@@ -134,9 +136,9 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
 
 如果后续 Agent 需要尚未展开的 operation，必须回到本 Agent 补齐契约，不能在建模阶段猜测。
 
-`validate_scope_coverage.py` 会强制每个 `selected_apis` operation 的 `required_scopes`
-非空，并用 `auth.scope_hierarchy` 做闭包覆盖校验；本阶段漏采 required_scopes 或
-覆盖边会导致 Gate C 失败，必须回退本流程补齐。
+`validate_scope_coverage.py` 默认强制每个 selected operation 的 `required_scopes` 非空并
+做闭包覆盖；当且仅当最终 `auth.scope_mode=not_applicable` 时，改为强制每个 operation
+显式声明不适用、空 scope 和直接官方证据。漏采、未知或模式混用会导致 Gate C 失败。
 
 ### 资源目录覆盖
 
@@ -159,9 +161,8 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
 - APIs.guru 查询真实执行，或已记录明确不可用/未命中；
 - 官网已完成时效性判断并选定唯一 `contract_source`；
 - API 家族、版本和全部 endpoint 枚举范围明确；
-- 每个可能被模型使用的 operation 的 `required_scopes`（官方 OR 语义列表 + 证据 URL）
-  已采集，`analysis.authentication_primitives.scope_hierarchy` 覆盖边全部有官方证据
-  且无环；未知 scope 事实保留为 blocker；
+- 每个可能被模型使用的 operation 已采集官方 OR 语义 `required_scopes`，或由当前官方
+  认证文档证明 `scope_requirement=not_applicable`；层级边有证据且无环，未知保留 blocker；
 - 全部一等资源候选可从 operation index 追溯；
 - create/list/get、认证、pagination、ACK 和 capacity 的候选 primitive 有详细契约或明确 unknown；所有 payload surface 均已枚举，至少有一个候选的可证明安全原始容量达到 10240 字节，或明确记录当前不可行 blocker；
 - `api_info.json` 是有效 JSON，所有证据使用直接 URL，不使用 `source_id/source_ids`。

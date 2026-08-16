@@ -12,6 +12,7 @@
 - `<run_dir>/api_match.json`；
 - `references/four-topology-templates.json`；
 - `references/topology-contract.md`；
+- `references/eight-capability-selection.md`；
 - `references/generic-four-topology-communication-model.md`；
 - `references/carrier-capacity-selection.md`；
 - `references/output-contracts.md`；
@@ -23,22 +24,22 @@
 
 - 运行脚本，只让脚本写 `api_match.json.topology_match`；
 - 创建 `communication_model.md`；
-- 在 `api_info.json` 中写入或收敛 `selected_apis`、`temporal_contract`、`carrier_contract`、`state_transitions`、`ack_contract`、`cleanup_contract`、`durable_state_contract`、`mock_contract`；
+- 在 `api_info.json` 中写入或收敛 `selected_apis`、`temporal_contract`、`carrier_contract`、`framework_identity_contract`、`state_transitions`、`ack_contract`、`cleanup_contract`、`durable_state_contract`、`mock_contract`；
 - 可写非认证 strict audit 草稿，但最终 feasibility 由 Credential Agent 发布；
 - 不写 `auth_setup.md`，不决定人工 credential fields。
 
 ## 1. 运行确定性拓扑匹配
 
-先枚举全部结构可行 topology/mapping，不写文件：
+先枚举全部结构可行的 exact candidate，不写文件：
 
 ```powershell
-python scripts/match_topology.py <run_dir>/api_match.json --list-candidates
+python scripts/match_topology.py <run_dir>/api_match.json
 ```
 
-按第 2 节对所有 topology 的 mapping/binding 完成硬门禁和容量比较后，只让脚本写选中的 topology：
+按第 2 节为所有候选准备八能力证据与阈值后，由第二个算法完成筛选并写回选中结果：
 
 ```powershell
-python scripts/match_topology.py <run_dir>/api_match.json --topology <capacity-selected-topology> --write
+python scripts/select_channel.py <run_dir>/api_match.json <run_dir>/api_info.json --write
 python scripts/validate_api_match.py <run_dir>/api_match.json
 ```
 
@@ -50,18 +51,20 @@ Matcher 只从全量资源图中寻找满足模板的闭合子图：
 - Carrier create/list/get 与真实字段读写闭合；list 负责发现 stable ID 和 routing metadata，payload 可仅由 bounded direct-get/download 返回；
 - 字段覆盖当前拓扑未物化的 `payload/agent_id/direction`。
 
-`--list-candidates` 退出码 `2` 表示没有拓扑；此时不带 `--topology` 运行 `--write` 保存脚本失败结果。存在候选时，`--write` 必须显式带从全局容量比较得到的 topology，禁止沿用模板中“第一个结构匹配”作为最终选择。不得让 LLM 手改脚本结果。
+`match_topology.py` 退出码 `2` 表示没有结构候选。存在候选时，每个结果必须具有稳定 `candidate_id`；Topology Model Agent 把候选级证据写入 `api_info.feasibility.candidate_capability_evidence`，把实验阈值写入 `api_info.feasibility.evaluation_profile`。`select_channel.py` 退出码 `2` 表示没有候选同时满足八项能力；此时保留 blocker，不得让 LLM 手改结果或退回“第一个结构匹配”。
 
-## 2. 从候选映射中选择实际映射
+## 2. 对全部候选执行八能力筛选
 
-只能选择 `--list-candidates` 输出中已有的一项。必须跨全部四种结构可行 topology/mapping，先按 `carrier-capacity-selection.md` 为每个字段组合计算并记录容量证据与 `safe_raw_payload_bytes`，淘汰小于 10240 字节的候选。不能因为某个拓扑物理隔离更强就提前停止或把后续大容量 topology 隐藏。对其余候选依次比较：
+只能选择 Algorithm 1 输出中已有的 exact candidate。必须为每个候选分别闭合 Auth、Read、Write、Address、Persist、Enumerate、Capacity、Rate；证据不得从一个候选借给另一个候选。必须跨全部四种结构可行 topology/mapping，先按 `carrier-capacity-selection.md` 为每个字段组合计算并记录容量证据与 `safe_raw_payload_bytes`，淘汰小于 10240 字节的候选。不能因为某个拓扑物理隔离更强就提前停止或把后续大容量 topology 隐藏。对其余候选依次比较：
 
-1. 认证、权限、隔离、稳定 ID、分页、ACK、恢复与 cleanup 等硬条件是否全部满足；
-2. `safe_raw_payload_bytes` 最大；
-3. 每 MiB Carrier 对象数和 API 调用数更少；
-4. bootstrap selector、parent-scoped list、配额、速率、可见性和清理成本更优。
+1. 八项能力是否全部达到 evaluation profile；
+2. `test_required` 数量更少；
+3. `safe_raw_payload_bytes` 最大；
+4. sustainable round trips/minute 最大；
+5. 每 MiB Carrier 对象数和 API 调用数更少；
+6. topology rank 与 `candidate_id` 确定性决胜。
 
-将所有容量候选、证据等级、下界/精确上限、计算、淘汰原因、选择理由和最终 role binding 写入 `api_info.json.carrier_contract.capacity_selection` 与 `communication_model.md`，不在 `api_match.json` 增加重复的 selected mapping 字段。不能选择一个不在 candidate list 中的“更方便”映射；不能因字段更少、代码更简单或 list 直接包含 payload 而选择容量较小的映射。若无候选达到 10240 字节，输出 infeasible。
+将所有候选的八维状态、证据、数值、淘汰原因、选择理由和 `selected_candidate_id` 写入 `api_info.json.feasibility.candidate_selection`，并把容量候选同步写入 `carrier_contract.capacity_selection`、把最终 role binding 写入 `communication_model.md`。不能选择一个不在 candidate list 中的“更方便”映射；不能因字段更少、代码更简单或 list 直接包含 payload 而选择容量较小的映射。若无候选达到全部阈值，输出 infeasible 或带明确义务的 test-required blocker。
 
 ## 3. 收敛下游 API execution slice
 
@@ -92,7 +95,7 @@ Matcher 只从全量资源图中寻找满足模板的闭合子图：
 - 每条 contains 边的 create/list/direct-get operation；
 - Agent/Direction 是物理分区还是编码字段；
 - Carrier request/list/get 的真实字段映射；
-- Envelope、九类 durable state、transition 和不可破坏不变量。
+- Envelope、单次 Listener 生命周期内的交付状态、断连重上线 transition 和不可破坏不变量。
 
 Code Gen 必须仅凭 `communication_model.md` 与 `api_info.json` 重建通信结构，不能要求读取 `api_match.json`。
 
@@ -100,10 +103,10 @@ Code Gen 必须仅凭 `communication_model.md` 与 `api_info.json` 重建通信�
 
 1. Agent 发现或创建自己的 `agent_container`；
 2. Agent 在其中发现或创建 `uplink_container`；
-3. Agent 在 uplink 创建 `clienthello` Carrier；
+3. Agent 在 uplink 创建首个 poll/heartbeat Carrier；
 4. Listener 只发现/验证既有 agent 与 uplink，不得创建 uplink；
-5. Listener 验证 clienthello 后发现或创建 `downlink_container`，再创建 `serverhello`；
-6. Agent 只等待/发现 downlink，不得创建 downlink，验证 serverhello 后进入 Active。
+5. Listener 验证首个有效 poll 后发现或创建 `downlink_container`，并按稳定 Watermark/AgentID 建立当前进程运行态；
+6. Agent 只等待/发现 downlink，不得创建 downlink；后续持续 poll/heartbeat，不要求握手响应。
 
 不得让双方对同一资源角色都执行 `find-or-create`。create 后暂未被 list/search 看见属于最终一致性窗口，只允许创建方使用已持久化返回 ID、direct-get 和有界 visibility wait 收敛；非创建方只能重试发现。其他 topology 也必须为每个物化角色指定恰好一个创建方，不得把消息方向的 writer 与 container 创建权限混为一谈。
 
@@ -114,21 +117,21 @@ Code Gen 必须仅凭 `communication_model.md` 与 `api_info.json` 重建通信�
 1. 在首个“已物化的平台拓扑”章节开头写三行模型标识表，逐字复制 `api_info.platform/protocol/listener_name`，随后描述协议常量、参与方和信任边界；不得在模型中生成第二套简称；
 2. 认证与运行时值派生——本阶段建立明确待 Credential Agent 完成的章节边界，不编造凭证；
 3. Listener Create/Start：profile 校验、root 发现、零/一/多结果、幂等创建、direct-get、最终一致性等待、scope state commit；
-4. Agent 首次启动：真实 AgentID、clienthello、Listener 验证、serverhello、connected commit、重复/伪造/旧 generation；
+4. Agent 首次启动与持续运行：写出完整 Watermark 数据流——Listener `Create/Edit` 返回的 `ListenerData.Watermark`（或已有框架注入值）→ Teamserver Listener 记录 → `TransportProfile.Watermark` → Beacon packing → `agent->config->listener_type` → Connector 的 8 位小写十六进制 `listener_id`。Listener 路径只允许：已有框架注入，或首次 `Create` 安全生成有效 `^[0-9a-f]{8}$` 值、作为私有 `customData.listener_watermark` 持久化、重启时原样恢复并在 Create/Edit 返回同一 `ListenerData.Watermark`。禁止在 Start 临时生成，禁止使用 protocol、Listener 名称、profile JSON 或 beat 代替。再从框架公开运行时字段取得 AgentID；Agent 创建自己的范围并持续 poll/heartbeat，Listener 重启后在下一次有效请求上恢复运行态，不要求重新握手；
 5. Heartbeat：发送、分页发现、分类、Teamserver tick、commit、ACK、超时和 stale cleanup；
 6. Task/result：AgentID 定向、序列化、传输、执行、结果回传、correlation 与 exactly-once side-effect 边界；
 7. 双向文件传输：容量计算、Base64、分片 metadata、乱序/重复、64 位 offset 临时文件、bitmap/checkpoint、hash、原子完成和 orphan cleanup；
 8. Pagination、候选分类与有界 polling；
-9. ACK、去重、删除/标记终态和 durable-commit-before-ACK；
-10. 九类 durable state 的字段、主键、transition、retention 和 crash recovery；
+9. ACK、去重、删除/标记终态和本次 Listener 进程内的 delivery-record-before-ACK；
+10. 单次 Listener 生命周期内的状态字段、transition、retention、进程退出丢弃规则与基于稳定身份的 Listener 重启恢复入口；
 11. 多 Agent 隔离、公平调度、限流与 per-Agent outstanding；
 12. 一致性、错误矩阵、最大重试和 backoff；
-13. create/delivery/ACK/chunk/cursor/token 等全部 crash windows；
-14. 容量、速率、watermark、TTL、generation、rotation、残留上界和安全 cleanup；
+13. create/delivery/ACK/chunk/cursor/token 等断连窗口，以及 Listener 重启后仍在运行 Agent 的下一次 poll 恢复；
+14. 容量、速率、Listener Watermark、运行时 AgentID、TTL、rotation、残留上界和安全 cleanup；
 15. 状态转换与 API operation 对照；
 16. 可执行测试义务和已知 unknown。
 
-除认证章节外，每个阶段均写明：actor、前置 durable state、输入 provenance、operation key、请求字段、消费响应字段、平台对象变化、成功条件、错误分类、重试预算、commit、ACK/cleanup、crash window、恢复入口和完成状态。
+除认证章节外，每个阶段均写明：actor、前置进程内状态、Watermark/AgentID provenance、operation key、请求字段、消费响应字段、平台对象变化、成功条件、错误分类、重试预算、commit、ACK/cleanup、断连处理、Listener 重启恢复入口和完成状态。Watermark provenance 必须明确包括 Listener Create/Edit 的生成/恢复或框架注入路径，以及 Agent packing/解包链路；禁止声明 `generation` 字段。
 
 ## 6. Carrier 分类、ACK 和持久状态
 
@@ -139,9 +142,9 @@ Code Gen 必须仅凭 `communication_model.md` 与 `api_info.json` 重建通信�
 
 非候选缺少 Carrier 字段必须忽略且零副作用；正匹配畸形候选必须报错且不 ACK/删除。
 
-物理 ACK 必须在完整验证、重组、上层交付和 durable delivery commit 后执行。物理 ACK 不可靠时，通过 `inbox_physical`、`delivered`、stable resource ID、logical `msg_id` 和有界扫描形成逻辑 ACK。
+物理 ACK 必须在完整验证、重组、上层交付和当前 Listener 进程内 delivery record 写入后执行。物理 ACK 不可靠时，仅在当前进程内以 stable resource ID、logical `msg_id` 和有界扫描重试；Listener 重启后不承诺恢复该逻辑 ACK，但仍在运行的 Agent 以相同 Watermark/AgentID 持续 poll，恢复后的 Listener 重新进行精确分页与去重。
 
-九类 durable state 必须全部物化：`scope_state`、`agent_state`、`outbox_intents`、`inbox_physical`、`assemblies`、`delivered`、`cleanup_queue`、`poll_checkpoints`、`removed_agent_tombstones`。
+必须物化本次 Listener 生命周期内所需的状态：`scope_state`、`agent_state`、`inbox_physical`、`assemblies`、`delivered`、`cleanup_queue`、`poll_checkpoints` 和 `removed_agent_tombstones`。它们可为进程内状态；不得要求 Teamserver/Listener 在重启后读取、删除或事务化恢复这些状态。
 
 ## 7. 认证章节交接点
 
@@ -160,6 +163,7 @@ Code Gen 必须仅凭 `communication_model.md` 与 `api_info.json` 重建通信�
 
 - Matcher/validator 结果未被手工修改；
 - 实际映射来自 candidate mappings；
+- Watermark 身份闭合：模型和 `framework_identity_contract` 明确 Listener `Create/Edit` 的合法来源（已有框架注入，或首次安全生成→私有 customData 持久化→重启原样恢复→`ListenerData.Watermark` 返回）、Teamserver → `TransportProfile` → Beacon packing → Connector `listener_type` 的 Agent 路径；没有任一完整路径才以 `framework_listener_watermark_lifecycle` 停止，禁止进入 Code Gen；
 - 模型包含逐角色 `creation_owner` 和 bootstrap 顺序，且不存在同一角色的双边 create；
 - 单 Carrier `selected_safe_raw_payload_bytes >= 10240`，选择规则为通过硬门禁后最大化安全原始容量；secondary-only 容量证据只允许 `test_required_feasible` 并具有可执行真实平台 probe；
 - `selected_apis` 覆盖模型全部 operation keys；

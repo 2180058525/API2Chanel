@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
 """Validate authorization scope coverage for an api_info.json contract.
 
-Semantics (OR-list + downward closure):
-1. Every selected_apis operation must declare a non-empty `required_scopes`
-   OR-list (any one of them authorizes the endpoint), each entry backed by an
-   official evidence URL.
-2. auth.scopes is the FINAL granted/requested scope set (what auth_setup.md
+Semantics (`auth.scope_mode`):
+1. `required` (the default for backward compatibility) keeps the existing
+   OR-list + downward-closure rules unchanged.
+2. `not_applicable` is only valid when official evidence establishes that the
+   selected API family does not use authorization scopes. Every selected
+   operation must explicitly declare `scope_requirement=not_applicable`, carry
+   a direct official `scope_evidence_url`, and use `required_scopes=[]`.
+3. In `required` mode, every selected operation must declare a non-empty
+   `required_scopes` OR-list (any one authorizes the endpoint), each entry
+   backed by official evidence.
+4. auth.scopes is the FINAL granted/requested scope set (what auth_setup.md
    authorization URL requests and what runtime token validation must accept).
-3. auth.scope_hierarchy edges {superset -> subset} encode the platform's
+5. auth.scope_hierarchy edges {superset -> subset} encode the platform's
    documented scope subsumption (a higher-scope covers the lower-scope), each
    edge backed by official evidence.
-4. effective(auth.scopes) = downward closure of the granted set under the
+6. effective(auth.scopes) = downward closure of the granted set under the
    hierarchy. A selected operation is covered iff
    effective(auth.scopes) intersect required_scopes is non-empty.
-5. Unknown relations are never assumed: an operation whose required scope is
+7. Unknown relations are never assumed: an operation whose required scope is
    neither granted exactly nor reachable through a documented hierarchy edge is
    reported as uncovered (fail-closed).
 
@@ -28,6 +34,13 @@ import json
 import sys
 
 
+SCOPE_MODES = {"required", "not_applicable"}
+
+
+def is_direct_url(value: object) -> bool:
+    return isinstance(value, str) and value.startswith(("https://", "http://"))
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: python validate_scope_coverage.py <api_info.json>")
@@ -40,6 +53,30 @@ def main() -> int:
     errors: list = []
     warnings: list = []
 
+    auth = data.get("auth")
+    if not isinstance(auth, dict):
+        errors.append("auth must be an object")
+        auth = {}
+    scope_mode = auth.get("scope_mode", "required")
+    if scope_mode not in SCOPE_MODES:
+        errors.append("auth.scope_mode must be required or not_applicable")
+        scope_mode = "required"
+    scope_not_applicable = scope_mode == "not_applicable"
+
+    if scope_not_applicable:
+        if not isinstance(auth.get("scope_not_applicable_reason"), str) or not auth.get(
+            "scope_not_applicable_reason", ""
+        ).strip():
+            errors.append(
+                "auth.scope_not_applicable_reason must be non-empty when "
+                "auth.scope_mode=not_applicable"
+            )
+        if not is_direct_url(auth.get("scope_not_applicable_evidence_url")):
+            errors.append(
+                "auth.scope_not_applicable_evidence_url must be a direct official "
+                "HTTP(S) URL when auth.scope_mode=not_applicable"
+            )
+
     selected = data.get("selected_apis")
     if not isinstance(selected, dict) or not selected:
         errors.append("selected_apis must be a non-empty object keyed by operation_key")
@@ -51,6 +88,23 @@ def main() -> int:
             errors.append(f"selected_apis.{key} must be an object")
             continue
         req = op.get("required_scopes")
+        if scope_not_applicable:
+            if req != []:
+                errors.append(
+                    f"selected_apis.{key}.required_scopes must be [] when "
+                    "auth.scope_mode=not_applicable"
+                )
+            if op.get("scope_requirement") != "not_applicable":
+                errors.append(
+                    f"selected_apis.{key}.scope_requirement must be "
+                    "not_applicable when auth.scope_mode=not_applicable"
+                )
+            if not is_direct_url(op.get("scope_evidence_url")):
+                errors.append(
+                    f"selected_apis.{key}.scope_evidence_url must be a direct "
+                    "official HTTP(S) URL"
+                )
+            continue
         if not isinstance(req, list) or not req:
             errors.append(
                 f"selected_apis.{key}.required_scopes must be a non-empty list "
@@ -83,13 +137,14 @@ def main() -> int:
         if scopes:
             ops.append((key, scopes))
 
-    auth = data.get("auth")
-    if not isinstance(auth, dict):
-        errors.append("auth must be an object")
-        auth = {}
-
     granted_raw = auth.get("scopes")
-    if not isinstance(granted_raw, list) or not granted_raw:
+    if scope_not_applicable:
+        if granted_raw != []:
+            errors.append(
+                "auth.scopes must be [] when auth.scope_mode=not_applicable"
+            )
+        granted_raw = []
+    elif not isinstance(granted_raw, list) or not granted_raw:
         errors.append(
             "auth.scopes must be a non-empty list: the final granted (requested) "
             "scope set that covers every selected operation"
@@ -100,6 +155,11 @@ def main() -> int:
     granted = set(granted_raw)
 
     hierarchy = auth.get("scope_hierarchy")
+    if scope_not_applicable and hierarchy != []:
+        errors.append(
+            "auth.scope_hierarchy must be [] when auth.scope_mode=not_applicable"
+        )
+        hierarchy = []
     if hierarchy is None:
         warnings.append(
             "auth.scope_hierarchy missing; coverage will require exact matches only"
@@ -177,8 +237,13 @@ def main() -> int:
     ok = not errors and not uncovered
     result = {
         "ok": ok,
-        "status": "covered" if ok else ("uncovered" if not errors else "invalid"),
-        "selected_operation_count": len(ops),
+        "status": (
+            "not_applicable"
+            if ok and scope_not_applicable
+            else ("covered" if ok else ("uncovered" if not errors else "invalid"))
+        ),
+        "scope_mode": scope_mode,
+        "selected_operation_count": len(selected) if scope_not_applicable else len(ops),
         "granted_scopes": sorted(granted),
         "hierarchy_edges": [f"{sup} -> {sub}" for sup, sub in edges],
         "effective_scopes": sorted(effective),

@@ -48,8 +48,8 @@ Markdown 使用简体中文；官方字段名、endpoint、operation key 和产�
 
 - Phase 1、4：[`references/strict-feasibility-audit.md`](references/strict-feasibility-audit.md)
 - Phase 2：[`references/resource-relation-graph.md`](references/resource-relation-graph.md)
-- Phase 3：[`references/topology-contract.md`](references/topology-contract.md)、[`references/four-topology-templates.json`](references/four-topology-templates.json)、[`references/generic-four-topology-communication-model.md`](references/generic-four-topology-communication-model.md)
-- Phase 1-3：[`references/carrier-capacity-selection.md`](references/carrier-capacity-selection.md)
+- Phase 3：[`references/topology-contract.md`](references/topology-contract.md)、[`references/eight-capability-selection.md`](references/eight-capability-selection.md)、[`references/four-topology-templates.json`](references/four-topology-templates.json)、[`references/generic-four-topology-communication-model.md`](references/generic-four-topology-communication-model.md)
+- Phase 1-3：[`references/carrier-capacity-selection.md`](references/carrier-capacity-selection.md)、[`references/framework-identity-and-recovery.md`](references/framework-identity-and-recovery.md)
 - 全部 Phase：[`references/output-contracts.md`](references/output-contracts.md)、[`references/phase-contracts.md`](references/phase-contracts.md)
 
 只在对应 Phase 加载所需详细参考，避免一次性把全部长文档塞入上下文。
@@ -116,19 +116,21 @@ PUBLISHED or INFEASIBLE
 完整读取 `agents/topology_model_agent.md`。运行：
 
 ```powershell
-python scripts/match_topology.py <run_dir>/api_match.json --list-candidates
-python scripts/match_topology.py <run_dir>/api_match.json --topology <capacity-selected-topology> --write
+python scripts/match_topology.py <run_dir>/api_match.json
+python scripts/select_channel.py <run_dir>/api_match.json <run_dir>/api_info.json --write
 python scripts/validate_api_match.py <run_dir>/api_match.json
 python scripts/validate_temporal_contract.py <run_dir>/api_info.json
 python scripts/validate_consumed_fields.py <run_dir>/api_info.json
 python scripts/validate_scope_coverage.py <run_dir>/api_info.json
 ```
 
-不得手改脚本结果。Matcher 必须枚举全部结构可行 topology 及其 payload-surface-distinct Carrier 字段组合，即使正文/media 组合是 metadata-only 组合的字段超集也不能裁掉；list 只需发现 stable ID 和 routing metadata，payload 可以经 bounded direct-get/download 从正文读取。只能从 `--list-candidates` 结果选择实际 topology/mapping，并按 `carrier-capacity-selection.md` 先淘汰安全原始容量小于 10240 字节的候选，再跨 topology 在其他硬条件相同的候选中选择容量最大的 binding；不得因结构匹配顺序、字段更少或 list 直接带 payload 而选择小字段。随后物化通用 Envelope、九类 durable state、完整生命周期、分页、容量、ACK、恢复和清理，并把使用的 API 收敛到 `api_info.json.selected_apis`。对每个物化 container/partition 还必须发布唯一 `creation_owner` 和有序 bootstrap；`listener_agent_direction_carrier` 固定为 Agent 创建 `agent_container` 与 `uplink_container`、Listener 验证 `clienthello` 后创建 `downlink_container`，禁止双方对同一角色执行 create-if-missing。
+不得手改脚本结果。Matcher 必须为每个 `topology + role_mapping + carrier_binding` 生成稳定 `candidate_id`，枚举全部结构可行 topology 及其 payload-surface-distinct Carrier 字段组合，即使正文/media 组合是 metadata-only 组合的字段超集也不能裁掉；list 只需发现 stable ID 和 routing metadata，payload 可以经 bounded direct-get/download 从正文读取。Topology Model Agent 按 `eight-capability-selection.md` 为同一候选填写 Auth、Read、Write、Address、Persist、Enumerate、Capacity、Rate 的候选级证据和评估阈值，再由 `select_channel.py` 对全部候选 fail-closed 筛选；不得由 LLM 越过脚本直接选择 topology/mapping。选中结果必须由 `api_info.feasibility.selected_candidate_id` 精确引用。随后按 `framework-identity-and-recovery.md` 物化无 generation 的 Envelope、稳定 Watermark/运行时 AgentID 身份、Listener 重启后的持续 polling 恢复、分页、容量、ACK 和清理，并把使用的 API 收敛到 `api_info.json.selected_apis`。对每个物化 container/partition 还必须发布唯一 `creation_owner` 和有序 bootstrap；`listener_agent_direction_carrier` 固定为 Agent 创建 `agent_container` 与 `uplink_container`、Listener 通过轮询发现并验证它们后创建 `downlink_container`，禁止双方对同一角色执行 create-if-missing。
 
 ### Phase 4：Credential & Authentication
 
 完整读取 `agents/credential_agent.md`。区分人工字段和 runtime-derived fields，证明零个或一个 credential set 同时支持 Listener 与 Agent，输出 `auth_setup.md`。
+
+针对 Google 平台服务，凭证方案优先选择由 operator 提供的 `client_id + client_secret + refresh_token`；只有官方接口明确不适用或用户另有要求时才选择其他方式，并写明原因。
 
 凭证取得后的 token exchange、request injection、refresh、expiry/revocation、retry 和 Listener/Agent 使用过程必须同时写入：
 
@@ -137,9 +139,13 @@ python scripts/validate_scope_coverage.py <run_dir>/api_info.json
 
 不得让 Code Gen 从 `auth_setup.md` 推导运行时认证。
 
-Phase 4 必须把最终所需 scope 写入 `auth.scopes`：在 `auth.scope_hierarchy` 上做向下
-闭包后能覆盖全部 `selected_apis` 的最小授予集。授权 URL、运行时 token 校验与代码全部
-从 `auth.scopes` 派生；token scope 校验用闭包语义，禁止逐字精确匹配。发布前运行
+Phase 4 必须发布 `auth.scope_mode`。默认/有 scope 的平台使用 `required`：把最终所需
+scope 写入 `auth.scopes`，在 `auth.scope_hierarchy` 上做向下闭包后覆盖全部
+`selected_apis`。只有当前官方认证文档明确证明该 API 家族不使用 authorization scope
+时才使用 `not_applicable`：`auth.scopes=[]`、`auth.scope_hierarchy=[]`，平台级原因与直接
+官方证据 URL 非空，每个 selected operation 使用 `scope_requirement=not_applicable`、
+`required_scopes=[]` 和直接官方 `scope_evidence_url`。缺少 scope 文档、无法确认或只看到
+权限描述不是 `not_applicable` 证据，必须保持 blocker。发布前运行
 `validate_scope_coverage.py`，退出码非零禁止发布。
 
 ## 字段写入边界
@@ -164,7 +170,8 @@ Phase 4 必须把最终所需 scope 写入 `auth.scopes`：在 `auth.scope_hiera
 - `directory_status` 与唯一 `contract_source` 合法；
 - 官网完成当前版本和关键语义复核；
 - API 家族、版本、完整 endpoint index、资源候选和 operation 详细契约可追溯；
-- 每个候选 operation 的 `required_scopes`（官方 OR 语义列表 + 证据 URL）已采集，
+- 每个候选 operation 已采集官方 OR 语义 `required_scopes`，或在官方明确无 scope 时记录
+  `scope_requirement=not_applicable`、空列表与直接证据 URL；未知不能冒充不适用；
   `analysis.authentication_primitives.scope_hierarchy` 覆盖边有官方证据且无环；
 - 每个时间字段都记录表示法、精确单位、时区、边界语义和官方证据；禁止只写无单位的 `timestamp`；
 - 不使用 `source_id/source_ids`，只保存直接 URL。
@@ -182,14 +189,15 @@ Phase 4 必须把最终所需 scope 写入 `auth.scopes`：在 `auth.scope_hiera
 - `api_info.json` 已发布唯一 canonical `platform/protocol/listener_name`，模型首节标识表逐字相等，`validate_release_identity.py` 退出码为 `0`；
 - 实际 mapping 来自候选列表；
 - 每个物化资源角色都有唯一创建者与有序 bootstrap；`listener_agent_direction_carrier` 明确满足 Agent 创建 uplink、Listener 创建 downlink 的单写者约束；
-- runtime operation slice、Carrier classifier、pagination、capacity、durable state、ACK、recovery 和 cleanup 已物化；
+- runtime operation slice、Carrier classifier、pagination、capacity、Watermark/AgentID identity、ACK、Listener 重启恢复和 cleanup 已物化：Watermark 路径必须是已有框架注入，或 Listener 首次 Create 安全生成并通过私有 customData 恢复、在 Create/Edit 返回 `ListenerData.Watermark`，再由框架传递给 Agent；Envelope/marker 不含 `generation`；
 - `temporal_contract` 明确 request/response/state 时间字段的单位、转换公式、舍入/溢出策略、跨字段顺序关系和可执行 Oracle cases，且 `validate_temporal_contract.py` 退出码为 `0`；无时间字段时必须显式 `status=not_applicable` 并说明理由；
 - `carrier_contract.capacity_selection.minimum_safe_raw_bytes=10240`，选中候选达到该下限，并且在满足安全硬条件的候选中具有最大的已证明 `safe_raw_payload_bytes`；官方未给精确上限时保留下界证据，secondary-only 证据带真实平台验证义务；
 - 模型不要求 Code Gen 读取 `api_match.json`。
 - 每个 `selected_apis.<operation>.consumed_fields` 条目都显式声明 `in`（`response`/`path`/`query`/`header`/`request`/`derived`）；只有 `in: response` 的字段允许使用 `data.*` 响应体指针，`in: path` 必须使用 URL 模板占位符（如 `{chat_id}`）且存在于 operation path，`response_nesting` 标记为 implicit 的字段不得声明为 `in: response`；`validate_consumed_fields.py` 退出码为 `0`。
-- 每个 `selected_apis.<operation>` 的 `required_scopes` 非空且带官方证据；`auth.scopes`
-  非空，`effective(auth.scopes)`（按 `auth.scope_hierarchy` 向下闭包）覆盖全部所选
-  operation，`validate_scope_coverage.py` 退出码为 `0`。
+- `auth.scope_mode=required` 时，每个 selected operation 的 `required_scopes` 非空且带
+  官方证据，`auth.scopes` 非空且其向下闭包覆盖全部所选 operation；
+  `auth.scope_mode=not_applicable` 时平台级与 operation 级官方无-scope 证据闭合且所有
+  scope 数组为空；两种模式都要求 `validate_scope_coverage.py` 退出码为 `0`。
 
 ### Gate C：凭证与最终发布
 
@@ -212,15 +220,15 @@ Phase 4 必须把最终所需 scope 写入 `auth.scopes`：在 `auth.scope_hiera
 - 时间值禁止靠字段名或位数隐式猜单位；平台返回单位、内部持久单位、请求单位及其转换必须逐项声明，所有 start/end、min/max、created/expires 关系必须在统一单位与时区下验证后再发请求；
 - capacity-derived chunking，不硬编码任意分片；单 Carrier 安全原始容量至少 10240 字节，满足其他硬条件后优先选择容量更大的正文/media/blob surface；
 - 先正向识别 Carrier 候选，再严格校验；非候选零副作用；
-- durable delivery commit 后才能 ACK；
-- 物理 ACK 失败时持久化逻辑 ACK，并证明残留与扫描有界；
-- 重启后从九类 durable state 恢复；
+- 在当前 Listener 进程内完成验证、上层交付和 in-memory delivery record 后才能 ACK；
+- 物理 ACK 失败时保留有界的本次进程 cleanup intent；
+- Listener/服务器重启不改变仍在运行 Agent 的身份；Agent 持续 poll/heartbeat，Listener 以稳定 Watermark 与运行时 AgentID 在下一次有效请求上恢复运行态。Agent 进程重启生成新的 AgentID，平台范围与旧 AgentID 严格隔离；
 - cleanup 只作用于正匹配的协议资源；
 - 每个物化 container/partition 只能有一个创建方；最终一致性只能由创建方保存返回 ID、direct-get 与有界 visibility wait 收敛，不能由另一方再次 create 收敛；
 - 只有缺少 primitive、限制矛盾、scope 不安全、failure mode 无界或 mandatory test 失败时才判定 infeasible。
-- 授权范围必须闭合：全部 selected operations 的 `required_scopes` 被
-  `effective(auth.scopes)` 覆盖；高级 scope 通过官方登记的 `scope_hierarchy` 向下
-  闭包覆盖低级 scope，未登记关系不得假设覆盖。
+- 授权范围必须闭合：`required` 模式下全部 selected operations 的 `required_scopes` 被
+  `effective(auth.scopes)` 覆盖；`not_applicable` 模式下必须由当前官方认证文档逐层证明
+  平台与所选 operation 均不使用 scope。未知关系不得假设覆盖或不适用。
 
 ## 回退规则
 

@@ -36,15 +36,17 @@
 - 必需与条件必需字段、redirect URI、PKCE/client secret 等省略条件；
 - scopes/capabilities 和 Listener/Agent 是否都能使用。
 
-**scope 选择与收敛（本流程的强制输出）**：在 Phase 1 已采集的每个所选 operation
-`required_scopes` 与 `analysis.authentication_primitives.scope_hierarchy` 基础上，
-计算 `effective(S) = S ∪ {S 中 scope 的所有已登记 subset}`（向下闭包），选择能覆盖
-全部 `selected_apis` 的最小授予集，并把它写成 `auth.scopes`（最终所需 scope 集合）。
-后续所有权限申请都以此为准：`auth_setup.md` 授权 URL 的 `scope=` 参数、运行时 token
-校验、Listener/Agent 请求注入全部从 `auth.scopes` 派生。选择更大 scope 时必须在
-`auth.scope_coverage` 记录理由，但不允许选择无法覆盖任一所选 operation 的 scope。
+**scope 模式与收敛（本流程的强制输出）**：写入 `auth.scope_mode`。默认使用
+`required`，按 Phase 1 的 `required_scopes` 与 `scope_hierarchy` 计算向下闭包并选择覆盖
+全部 selected operations 的最小 `auth.scopes`。只有 Phase 1 保存了当前官方认证文档对
+“不使用 authorization scope”的直接证据，且每个 selected operation 都显式声明
+`scope_requirement=not_applicable` 时，才使用 `not_applicable`；此时平台级 reason/evidence
+非空，`auth.scopes=[]`、`auth.scope_hierarchy=[]`，不得生成授权 URL 或 token scope 校验。
+“文档没写/没找到”仍是 unknown/blocker，不得降级为 `not_applicable`。
 
 只允许零个或一个 credential set。Listener 与 Agent 不得要求独立、per-agent 或互不兼容的凭证。若平台 primitive 无法满足此约束，记录 hard blocker。
+
+针对 Google 平台服务，优先把 `client_id`、`client_secret`、`refresh_token` 作为 operator-supplied credential bundle；`auth_setup.md` 说明如何在运行前取得它们，运行时只负责用 refresh token 换取和刷新 access token。仅当官方接口明确不适用或用户另有要求时，才选择 service account、ADC 或 Listener 内 OAuth callback 等其他方式，并记录原因。
 
 ## 2. 区分人工字段与运行时派生字段
 
@@ -53,7 +55,7 @@
 - `operator_supplied_fields`：无法由已有凭证和官方 API 稳定派生，必须人工取得；
 - `runtime_derived_fields`：token、identity、tenant/workspace/root/container ID 等可由官方 operation 确定地产生；
 - constants：base URL、grant type、API version 等协议常量；
-- ephemeral state：authorization code、PKCE verifier、refresh token、cursor 等运行时状态。
+- ephemeral state：authorization code、PKCE verifier、cursor 等运行时状态；refresh token 按所选 flow 归类，Google 默认方案中属于 operator-supplied durable credential。
 
 同一次 app 创建、secret reveal、credential download 或 consent 动作共同取得且流程必需的字段，必须作为一个 `operator_acquisition_group` 保留。不能为了减少 UI 输入框而拆掉或删除同一 credential bundle 的必需字段。
 
@@ -85,7 +87,7 @@
 - retry budget、backoff 和 terminal failure；
 - Listener 和 Agent 各自使用同一 credential set 的路径。
 
-其中 token response 的 scope 校验必须使用闭包语义：以 token 实际返回的 scope 为
+`scope_mode=required` 时，token response 的 scope 校验必须使用闭包语义：以 token 实际返回的 scope 为
 `S`，按 `auth.scope_hierarchy` 计算 `effective(S)`，要求 `effective(S)` 覆盖全部
 selected operations。禁止逐字精确匹配（完整 scope 天然覆盖其低级 scope）。403 观察
 后若 `effective(S)` 已不覆盖所选操作，必须归类为 terminal 并提示重新授权。
@@ -125,9 +127,9 @@ selected operations。禁止逐字精确匹配（完整 scope 天然覆盖其低
 13. 常见 401/403/redirect/scope/tenant 错误和排查；
 14. secret storage、日志脱敏和泄漏处置。
 
-其中第 5/6 步的授权 `scope=` 参数必须逐字等于 `auth.scopes` 的并集（空格分隔、
-URL 编码）。不得在 `auth_setup.md` 写与 `auth.scopes` 不一致的 scope；这是最终所需
-scope 的唯一 operator 侧入口。
+`scope_mode=required` 时，第 5/6 步的授权 `scope=` 参数必须逐字等于 `auth.scopes` 的
+并集（空格分隔、URL 编码）。`not_applicable` 时明确写无授权 URL/consent scope，并引用
+同一官方证据；不得输出空 `scope=` 参数或虚构 scope。
 
 点击步骤必须有官方依据。若官方只说明概念流程而未固定当前 UI 标签，明确写“官方资料未固定当前 UI 标签”，不得编造菜单名。
 
@@ -149,7 +151,7 @@ operator fields
 → retry or terminal stop
 ```
 
-逐步绑定真实 operation key、请求字段、响应字段、durable state、错误分类、重试预算和 crash recovery。同步检查 Listener Create/Start、Agent startup、restart recovery 等章节，确保它们引用同一认证流程。
+逐步绑定真实 operation key、请求字段、响应字段、当前 Listener 进程或 Agent 本地状态、错误分类、重试预算和持续 polling。同步检查 Listener Create/Start、Agent startup、Listener 重启后的稳定 Watermark 恢复等章节，确保它们引用同一认证流程；不得为恢复增加人工 generation/session 配置。
 
 模型正文不得只写“按 auth_setup 配置”或“使用 OAuth 认证”。`auth_setup.md` 描述人怎么取得凭证；`communication_model.md` 描述程序拿到这些值后如何认证和持续运行。
 
@@ -161,12 +163,12 @@ operator fields
 - API request/response contract closure；
 - create success 与 discovery visibility；
 - pagination；
-- durable-commit-before-ACK；
+- current-session-record-before-ACK；
 - capacity-derived chunking；
-- identity/isolation/recovery/cleanup；
+- identity/isolation/disconnect-reenroll/cleanup；
 - 四个 artifact 的 operation key、credential field 和模型一致性。
 
-仅 `visibility_consistency`、pagination 的运行时快照/失效语义、`restart_cleanup` 可为 `test_required`；此外，容量只有可信 `secondary_lower_bound`、已证明至少 10240 raw bytes 且附带有界真实平台 round-trip probe 时，`capacity_continuity` 也可为 `test_required`。以上情况都必须带 bounded mitigation 与 executable obligation。缺少认证字段、Carrier primitive、分页请求/终止字段、任何能证明 10240 raw bytes 的容量下界或安全隔离属于 hard blocker；官方未给精确容量上限本身不是 blocker。
+仅 `visibility_consistency`、pagination 的运行时快照/失效语义、`listener_restart_recovery` 可为 `test_required`；此外，容量只有可信 `secondary_lower_bound`、已证明至少 10240 raw bytes 且附带有界真实平台 round-trip probe 时，`capacity_continuity` 也可为 `test_required`。以上情况都必须带 bounded mitigation 与 executable obligation。缺少认证字段、Carrier primitive、分页请求/终止字段、任何能证明 10240 raw bytes 的容量下界或安全隔离属于 hard blocker；官方未给精确容量上限本身不是 blocker。
 
 最后执行：
 
@@ -176,12 +178,11 @@ python scripts/validate_consumed_fields.py <run_dir>/api_info.json
 python scripts/validate_scope_coverage.py <run_dir>/api_info.json
 ```
 
-只有 Matcher 成功、bootstrap closed、consumed-fields 校验通过、scope coverage 校验
-通过（全部 selected operations 被 `effective(auth.scopes)` 覆盖）、所有 hard audits
-matched、conditional audit 合法、四产物一致且 Validator 为 0 时，才能写
-`feasible=true` 和合法 tier。`auth.scope_coverage.status` 必须是 `covered` 且
-`uncovered_operations=[]`；任一未覆盖 operation 都属于 `authentication_closure`
-hard blocker。
+只有 Matcher 成功、bootstrap closed、consumed-fields 与 scope 校验通过、所有 hard
+audits matched、conditional audit 合法、四产物一致且 Validator 为 0 时，才能写
+`feasible=true`。`auth.scope_coverage.status` 必须与模式一致为 `covered` 或
+`not_applicable`，且 `uncovered_operations=[]`；模式证据失败或 operation 混用属于
+`authentication_closure` hard blocker。
 
 ## 失败与回退
 

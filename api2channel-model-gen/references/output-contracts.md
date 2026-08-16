@@ -163,7 +163,7 @@ transitions、capabilities、strict audits、feasibility、discrepancies 或其�
 
 ### 2.5 匹配结果
 
-`topology_match` 是 Matcher 唯一生成的字段。Phase 3 先通过 `--list-candidates` 枚举所有结构可行 topology，再进行全局容量选择；成功时文件只记录最终通过 `--topology` 交给 Matcher 的选中拓扑：
+`topology_match` 是 Matcher 唯一生成的字段。Phase 3 先由 Algorithm 1 枚举所有带稳定 `candidate_id` 的 exact candidates，再由 Algorithm 2 对所有候选执行八能力筛选；成功时文件只记录筛选脚本写回的选中拓扑：
 
 - `topology`：选中的拓扑名称；
 - `candidate_mappings`：该拓扑所有合法角色映射；Carrier 角色统一命名为 `carrier`；
@@ -171,8 +171,9 @@ transitions、capabilities、strict audits、feasibility、discrepancies 或其�
 - `blockers=[]`；
 - `generated_by="deterministic_topology_matcher"`。
 
-不生成四拓扑评估列表、未匹配记录、candidate count、单独的
-`selected_topology`、`candidate_mapping`、`encoded_fields`、engine metadata 或 hash。
+不在 `api_match.json` 生成四拓扑评估列表、未匹配记录、candidate count、单独的
+`selected_topology`、`candidate_mapping`、`encoded_fields`、engine metadata 或 hash。精确
+`selected_candidate_id`、八能力评估和阈值属于 `api_info.json.feasibility`。
 
 若四种拓扑均不匹配，只生成：
 
@@ -195,7 +196,7 @@ Matcher 在完整图上枚举角色和边，但只接受满足以下闭包的 Ca
 - get/download operation 能读取选中的实际 payload；list 只需返回 stable ID 和候选分类所需 routing metadata，不要求载荷 list-visible；
 - 字段组合承载 `payload` 以及所选拓扑未物化的 `agent_id`/`direction`。
 
-`--list-candidates` 按模板顺序枚举全部结构可行拓扑，不提前停止；该枚举只输出到 stdout，不进入发布 schema。`--write` 在存在候选时必须显式提供经全局容量门禁选中的 topology，发布文件不保存其他拓扑的结果。
+`match_topology.py` 按模板顺序枚举全部结构可行 exact candidates，不提前停止；该枚举只输出到 stdout，不进入发布 schema。`select_channel.py --write` 在八能力检查后写回选中 topology，并把精确 `selected_candidate_id` 保存到 `api_info.json.feasibility`；发布文件不保存未选拓扑的 matcher 结果。
 作为拓扑证明的每条 `contains` 边必须同时具有 `create_child`、`list_children`、`direct_get`；能力不完整的边保留在输入图中，但不参与该次拓扑映射。Matcher 不得裁剪 `resource_inventory` 或 `relations`。
 
 ## 3. `api_info.json`
@@ -241,6 +242,15 @@ Matcher 在完整图上枚举角色和边，但只接受满足以下闭包的 Ca
     "status": "pending",
     "feasible": false,
     "tier": null,
+    "evaluation_profile": {
+      "minimum_safe_raw_bytes": 10240,
+      "minimum_round_trips_per_minute": 10,
+      "allow_test_required": false
+    },
+    "candidate_capability_evidence": {},
+    "candidate_selection": {},
+    "selected_candidate_id": null,
+    "selected_topology": null,
     "strict_audits": {},
     "discrepancies": [],
     "blockers": []
@@ -249,6 +259,9 @@ Matcher 在完整图上枚举角色和边，但只接受满足以下闭包的 Ca
     "credential_type": "",
     "required_fields": [],
     "runtime_derived_fields": [],
+    "scope_mode": "required|not_applicable",
+    "scope_not_applicable_reason": "",
+    "scope_not_applicable_evidence_url": "",
     "scopes": [],
     "scope_hierarchy": [],
     "scope_coverage": {},
@@ -289,9 +302,38 @@ Matcher 在完整图上枚举角色和边，但只接受满足以下闭包的 Ca
   "ack_contract": {},
   "cleanup_contract": {},
   "durable_state_contract": {},
+  "framework_identity_contract": {
+    "listener_watermark": {
+      "format": "lowercase_hex_8",
+      "listener_route": {
+        "mode": "framework_injected|listener_create_owned",
+        "initialization": "",
+        "persistence": "",
+        "restore": "",
+        "edit_return": ""
+      },
+      "teamserver_route": "ListenerData.Watermark -> stored ListenerData -> TransportProfile.Watermark",
+      "agent_route": "TransportProfile.Watermark -> Beacon packing -> agent.config.listener_type"
+    }
+  },
   "mock_contract": {}
 }
 ```
+
+### 3.3 Framework identity contract
+
+`framework_identity_contract.listener_watermark` 是 Code Gen 生成 Listener 生命周期所需的
+机器可读事实，不是人工配置。它必须说明下列边界：
+
+- `format` 固定为 `lowercase_hex_8`，对应 `^[0-9a-f]{8}$`；
+- `listener_route.mode` 只能为 `framework_injected` 或 `listener_create_owned`；
+- `framework_injected` 必须给出首次平台操作前可调用的框架接口/回调及其直接源码证据；
+- `listener_create_owned` 必须精确写明：仅当没有有效持久状态时安全生成、写入 Listener 私有 `customData` 字段、重启 `Create(customData)` 原样恢复、Create 和 Edit 均把值写回 `ListenerData.Watermark`。不得把该字段暴露为 operator field，也不得放入 `GetProfile()` JSON；
+- `teamserver_route` 必须表明 Teamserver 只保存/索引 `ListenerData.Watermark` 并在 Agent build 时传递它；
+- `agent_route` 必须表明 Connector 只从 `agent->config->listener_type` 消费，不生成、保存、请求或从 `beat`/profile JSON 解析 Watermark。
+
+缺少其中任一必要事实时，Phase 3 以 `framework_listener_watermark_lifecycle` 回退，不能让
+Code Gen 猜测实现。
 
 ### 3.1 Phase 1 API 证据目录
 
@@ -314,9 +356,11 @@ Matcher 在完整图上枚举角色和边，但只接受满足以下闭包的 Ca
 
 #### Scope 事实（Phase 1 必须采集）
 
-每个候选 operation 的详细契约必须记录 `required_scopes`：官方文档的 OR 语义授权列表
-（“at least one of the following scopes”），每项带直接证据 URL。不允许只写描述性
-权限说明或留空；未知必须显式记为 blocker，不得猜测。
+每个候选 operation 的详细契约必须记录 scope 事实。默认记录 `required_scopes`：官方
+文档的 OR 语义授权列表，每项带直接证据 URL。若当前官方认证文档明确证明该 API 家族
+不使用 authorization scope，则记录 `scope_requirement=not_applicable`、
+`required_scopes=[]` 与直接 `scope_evidence_url`。未找到或未声明 scope 只能记为
+unknown/blocker，不能作为 `not_applicable` 证据。
 
 `analysis.authentication_primitives` 同时记录平台 scope 覆盖层级：
 `scope_hierarchy` 边表，每条边为 `{ "superset": "<高级 scope>", "subset": "<低级 scope>",
@@ -334,9 +378,9 @@ test obligation。
 每个 `selected_apis.<operation_key>` 必须完整到 Code Gen 无需读取官网或 `analysis.candidate_operation_contracts`：
 
 - request 包含实际 headers、path/query 参数、content type 和 body；
-- `required_scopes` 必须是非空数组：该 endpoint 官方 OR 语义授权 scope 列表
-  （`["<scope>", ...]` 或 `[{"scope": "...", "evidence_url": "..."}, ...]`）。
-  禁止空数组、禁止把“平台权限说明”当 scope 字符串；
+- `auth.scope_mode=required` 时，`required_scopes` 必须是非空的官方 OR 语义列表；
+  `auth.scope_mode=not_applicable` 时必须同时有 `scope_requirement=not_applicable`、
+  `required_scopes=[]` 与直接官方 `scope_evidence_url`。禁止混用，禁止把权限说明当 scope；
 - success 包含全部成功状态码、真实 nesting、代码消费字段及其 type/required/nullable；
 - `consumed_fields` 中每个字段必须显式声明 `in` 来源：`response`（响应体字段，`path` 使用 `data.*` 指针）、`path`（URL 路径参数，`path` 使用 `{placeholder}` 且必须存在于 operation path，响应体不得回显）、`query`（查询参数）、`header`（响应头）、`request`（请求侧字段）、`derived`（本地派生）。禁止省略 `in`；禁止把 `in: path/query/header/request/derived` 的字段写成 `data.*` 响应体指针。官方 get-by-id 类接口若响应不回显路径参数 ID（如飞书 get-chat 不回显 `chat_id`），必须把该 ID 记为 `in: path` 并附注“响应体不回显”，不能按响应字段记录；
 - write operation 包含 `state_effects`；
@@ -371,33 +415,35 @@ test obligation。
 
 发布前同时运行 `scripts/validate_scope_coverage.py <run_dir>/api_info.json`。该校验器强制：
 
-- 每个 `selected_apis` operation 的 `required_scopes` 非空；
-- `auth.scopes` 非空且为最终授予/申请集合；
-- `auth.scope_hierarchy` 无环、证据完整；
-- `effective(auth.scopes)`（在层级上做向下闭包：授予高级 scope 自动覆盖其全部
-  已登记 subset）与每个所选 operation 的 `required_scopes` 交集非空。
+- `required`（缺省，保持向后兼容）：每个 operation 的 `required_scopes` 非空、
+  `auth.scopes` 非空，层级无环且向下闭包覆盖全部 operation；
+- `not_applicable`：平台级 reason 与直接官方 evidence URL 非空，`auth.scopes=[]`、
+  `auth.scope_hierarchy=[]`，每个 operation 显式声明不适用、空列表和直接官方证据；
+- 未知、缺证据、模式混用或自造 scope 均失败。
 
 任何未覆盖 operation 都会使该命令退出码非零，禁止发布。
 
 `analysis.resource_catalog_coverage` 记录本次遍历的 API 家族、版本、官方对象/endpoint 索引来源和被排除的非一等资源对象；完整资源清单本身只保存在 `api_match.json.resource_inventory`，不在这里复制一份。
 
-ACK、durable dedupe 与 cleanup 在本文件分别使用 `ack_contract`、
+`durable_state_contract` 是历史 schema 字段名，当前语义固定为 `persistence_scope: listener_process`：它必须列出进程内状态、最大存活时间、进程退出丢弃规则，以及 Listener 重启后由稳定 Watermark/运行时 AgentID 的下一次 poll 恢复运行态的步骤。它不得要求 Listener/服务器重启后读取、删除或事务化恢复内存状态，也不得定义 generation/session 代次字段或假设不存在的 Teamserver 存储 API。
+
+ACK、当前会话 dedupe 与 cleanup 在本文件分别使用 `ack_contract`、
 `durable_state_contract` 和 `cleanup_contract`，不得回写成资源关系。
 
 ### 3.3 Phase 4 credential contract
 
 `credential_model` 必须记录 credential set count、精确类型、operator-supplied fields、input count、acquisition action count、同次取得字段 groups、runtime-derived fields，以及 Listener/Agent 的认证请求。Credential set count 只允许 `0` 或 `1`。
 
-`auth.scopes` 是**最终所需 scope 集合**：Phase 4 在 Phase 1 采集的 `required_scopes`
-与 `scope_hierarchy` 基础上，选择能通过向下闭包覆盖全部所选 operation 的最小授予集，
-并写入 `auth.scopes`（如谷歌日历场景只需完整 `calendar` 一个 scope）。`auth_setup.md`
-授权 URL 的 `scope=` 参数、运行时 token 校验与代码必须全部从 `auth.scopes` 派生。
+`auth.scope_mode=required` 时，`auth.scopes` 是最终所需 scope 集合：Phase 4 选择向下闭包
+覆盖全部 operation 的最小授予集，授权 URL、token 校验与代码全部从它派生。
+`auth.scope_mode=not_applicable` 时 `auth.scopes=[]`，不得生成授权 URL 或空 `scope=` 参数；
+必须以平台级和 operation 级直接官方证据证明 scope 机制确实不适用。
 
 `auth.scope_coverage` 必须显式记录：
 
 - `granted_scopes`：等于 `auth.scopes`；
 - `effective_scopes`：向下闭包结果；
-- `status`：`covered`（全部 operation 覆盖）或 `uncovered`；
+- `status`：`covered`、`not_applicable` 或 `uncovered`，且必须与 `auth.scope_mode` 一致；
 - `uncovered_operations`：未覆盖的 operation 及各自 required/effective scopes；
 - 每个所选 operation 与判定依据。
 
@@ -415,9 +461,9 @@ ACK、durable dedupe 与 cleanup 在本文件分别使用 `ack_contract`、
 - retry budget 与 terminal failure；
 - Listener 与 Agent 使用同一 credential set 的路径。
 
-`credential_use_contract.response_validation` 中的 scope 校验必须写“token 返回 scope
-的 effective 集合（按 `auth.scope_hierarchy` 向下闭包）覆盖全部 selected operations”，
-不得写“必须精确包含字符串 X”。
+`scope_mode=required` 时，`credential_use_contract.response_validation` 中的 scope 校验
+必须使用向下闭包，不得逐字精确匹配。`not_applicable` 时必须明确“平台不返回/不接受
+scope，运行时不执行 scope 校验”，并引用与 `auth` 相同的官方证据。
 
 可从凭证和官方 API 派生的 token、identity、tenant/workspace/root/container ID 不得出现在人工 required fields。`analysis.bootstrap_reachability` 必须从人工字段证明 authentication、root resolution 和首次 Carrier write/read 的全部必需参数可达。
 
@@ -432,10 +478,10 @@ Topology Model Agent 创建正文；Credential Agent 随后完成“认证与运
 - 每条 `contains` 边及其 create/list/get operation；
 - Carrier 资源和实际承载字段；
 - 物化或编码的 Agent/Direction；
-- Envelope、九类 durable state、状态转换和不可破坏不变量。
+- Envelope、单次 Listener 生命周期内的状态、断连重上线转换和不可破坏不变量。
 
 随后按实际时序覆盖认证、Listener 创建、Agent 上线、heartbeat、task/result、双向文件
-传输、容量与分片、分页、候选分类、ACK、去重、多 Agent、重试、恢复和清理。
+传输、容量与分片、分页、候选分类、ACK、去重、多 Agent、重试、Listener 重启后的持续 polling 恢复和清理。必须明确：Listener/服务器重启不改变运行中 Agent 的 Watermark/AgentID 身份；Agent 继续 poll，Listener 在有效请求上恢复运行态；Agent 进程重启生成新 AgentID。
 
 认证章节必须描述 `operator fields → token/auth exchange → response validation → secret state → request injection → expiry/401 observation → refresh → retry/terminal stop`，并绑定真实 operation key、请求/响应字段、持久状态和 Listener/Agent 使用路径。不得只写“见 auth_setup.md”。
 

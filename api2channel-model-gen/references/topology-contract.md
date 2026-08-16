@@ -68,13 +68,13 @@ Carrier 字段必须承载 `payload`、`agent_id` 和 `direction`。
 ```text
 Agent:    find/create agent_container
 Agent:    find/create uplink_container
-Agent:    create clienthello in uplink
+Agent:    create poll/heartbeat in uplink
 Listener: discover agent_container and uplink_container (never create uplink)
-Listener: validate clienthello
+Listener: validate poll/heartbeat plus Watermark and AgentID
 Listener: find/create downlink_container
-Listener: create serverhello in downlink
+Listener: create downlink in response to the valid poll
 Agent:    discover/poll downlink_container (never create downlink)
-Agent:    validate serverhello -> Active
+Agent:    discover/poll downlink -> Active
 ```
 
 因此 `uplink_container.creation_owner=agent`，`downlink_container.creation_owner=listener`。创建方必须保存 create 返回 ID，并以 direct-get 验证；list/search 延迟可见时只进行有界 visibility wait，不得触发对端补建。其他 topology 的共享或编码角色不沿用上述物理层级，但所有实际物化资源仍必须声明唯一创建方。
@@ -103,14 +103,14 @@ ACK、durable dedupe 与 cleanup 不参与结构匹配。
 
 ## 5. 选择规则
 
-Matcher 按模板顺序从最强物理隔离到最弱物理隔离检查，但 `--list-candidates` 必须枚举全部结构可行 topology，不能在第一个成功项停止。Topology Model Agent 跨全部候选执行硬门禁和容量最大化后，再通过 `--topology` 让 Matcher 物化唯一发布结果：
+Matcher 按模板顺序从最强物理隔离到最弱物理隔离检查，但 Algorithm 1 必须枚举全部结构可行 topology，不能在第一个成功项停止。每个 `topology + role_mapping + carrier_field_mappings` 都是独立候选并具有稳定 `candidate_id`。Topology Model Agent 按 `eight-capability-selection.md` 为同一候选准备八能力证据，Algorithm 2 跨全部候选执行硬门禁、阈值检查和确定性选择后，再物化唯一发布结果：
 
-1. 验证所请求 topology 确实位于结构候选中；
-2. 不把其他拓扑写入发布文件；
-3. 输出选中 `topology`；
-4. 输出该拓扑的全部 `candidate_mappings`；
+1. Algorithm 1 输出全部 exact candidates，不按 topology 提前停止；
+2. Algorithm 2 验证 `candidate_id` 与确定性重算一致；
+3. 对每个候选分别检查 Auth、Read、Write、Address、Persist、Enumerate、Capacity、Rate；
+4. 只从八能力达到 evaluation profile 的候选中选择；
 5. 同一角色映射的每个 payload-surface-distinct Carrier 字段组合分别形成候选；即使正文/media 组合是 metadata-only 组合的字段超集也必须保留，只有未增加任何 payload-capable surface 的冗余超集才可裁掉；
-6. 在每个候选中输出真实 `carrier_field_mappings`。
+6. `api_match.json` 保持 schema 2.1，只发布选中 topology 的 matcher mappings；`api_info.feasibility.selected_candidate_id` 精确记录最终 mapping/binding。
 
 选择结果只描述算法找到的结构可行子图，不代表容量已合格，也不代表 `resource_inventory` 或 `relations` 只应包含该子图。Topology Model Agent 必须按 `carrier-capacity-selection.md` 淘汰 `safe_raw_payload_bytes < 10240` 的候选，并在其他硬门禁通过后选择安全容量最大的 binding。Matcher 与 Validator 均不得进行 topology-driven pruning。
 
