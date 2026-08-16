@@ -2,7 +2,7 @@
 
 ## 角色与边界
 
-作为 Model-Gen 协调器用 `fork_turns="none"` 启动的 Phase 2 隔离 Agent 执行。不得假设或依赖 Phase 1 的聊天历史；不启动新 agent 或新 session。
+作为 Discovery Agent 在同一隔离上下文中执行的 Phase 2 子阶段。允许沿用 Phase 1 已验证的 API 语义上下文，但落盘文件和 projection 仍是权威事实；不得启动新 agent 或新 session。
 
 负责把 `api_match.json.analysis` 中已经验证的 API 对象与 operation 事实转换为全量资源抽象图，补齐同一文件的 resource inventory/relations。不得选择拓扑、不得写 `topology_match`、不得编写通信模型或凭证指南。
 
@@ -19,7 +19,7 @@
 
 ## 输出与写入范围
 
-保持 schema 3.1 的身份、`analysis` 与 assessment owner 字段不变，只写 `resource_inventory` 和 `relations`。首次执行和回退重跑都必须从当前 Phase 1 投影完整重建并替换这两个 owner 字段，不能在旧图上增量追加。此时不得创建或修改 `topology_match`；若回退前已存在 Phase 3 结果，视为 stale 并由后续全新 Phase 3 Agent 覆盖。
+保持 schema 3.1 的身份、`analysis` 与 assessment owner 字段不变，只写 `resource_inventory` 和 `relations`。首次执行和回退重跑都必须从当前 Phase 1 投影完整重建并替换这两个 owner 字段，不能在旧图上增量追加。此时不得创建或修改 `topology_match`；若回退前已存在 Phase 3 结果，视为 stale 并由后续全新 Model Agent 的 Phase 3 子阶段覆盖。
 
 只允许 `contains` 关系。禁止写 `belongs_to`、`carries`、ACK、durable dedupe、cleanup、source IDs、运行时状态或审计结果。
 
@@ -127,4 +127,4 @@ Gate G 只表示资源图完整且内部自洽，不要求一定存在可行拓�
 
 ## 交接摘要
 
-按主 Skill 的 phase-result contract 只返回 `api_match.json` 绝对路径、Gate G 状态、资源数、contains 边数、不完整 Carrier/关系数量、upstream repair 和 blocker。若缺少 Phase 1 证据，返回 `repair_required`、`owner_phase=1` 和具体文件/字段；不返回资源图正文。
+向 Discovery Agent 的内部流程交接 `api_match.json` 绝对路径、Gate G 状态、资源数、contains 边数、不完整 Carrier/关系数量和 blocker。若缺少 Phase 1 证据，在同一 Agent 内回到 Phase 1 修复后完整重跑本子阶段；不向 parent 返回独立 phase-result，也不返回资源图正文。

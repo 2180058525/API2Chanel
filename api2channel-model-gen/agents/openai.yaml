@@ -1,4 +1,4 @@
 interface:
   display_name: "API2Channel-Model-Gen"
-  short_description: "以隔离阶段、最小语义Binding和八能力筛选API通信信道"
-  default_prompt: "Use $api2channel-model-gen to run API acquisition, resource graph construction, topology modeling, and credential closure in fresh isolated phase agents, then publish the four validated contracts."
+  short_description: "以两个隔离Agent完成API信道发现、筛选与建模"
+  default_prompt: "Use $api2channel-model-gen to run Discovery and Model agents sequentially, then publish the four validated API2Channel contracts."

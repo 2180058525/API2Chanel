@@ -86,7 +86,7 @@ Matcher 从全量图中推导可建立拓扑的闭合子图，不得删除未使
   `validate_scope_coverage.py` 退出码为 `0`。
 - 最终 feasibility 状态、tier、blockers，以及 Mocking 必须执行的 strict-audit status/test obligations；完整研究、候选和审计证据不复制到本文件。
 
-Model Gen 内部由四个串行隔离 Agent 按字段 owner 更新同一组产物：Topology Model 在选中候选后创建该文件并写 selected runtime slice，Credential Analysis 写 auth 和最终精简 feasibility；API Acquisition 的研究与 bootstrap proof 留在 `api_match.json`。Agent 只通过文件路径和精简 phase-result 交接，不新增跨阶段发布文件；回退时由全新 owner Agent 修复，再用全新 Agent 重跑受影响下游 Phase。
+Model Gen 内部由两个串行隔离 Agent 按字段 owner 更新同一组产物：Discovery 连续完成 API Acquisition 与 Resource Graph；Model 连续完成 Topology/Capability/Communication 与 Credential/Final Audit。Topology 子阶段在选中候选后创建该文件并写 selected runtime slice，Credential 子阶段写 auth 和最终精简 feasibility；API Acquisition 的研究与 bootstrap proof 留在 `api_match.json`。两个 Agent 只通过文件路径和精简 agent-result 交接，不新增跨阶段发布文件；回退按两-Agent owner 规则顺序重跑。
 
 消费者：Code Gen、Mocking。
 

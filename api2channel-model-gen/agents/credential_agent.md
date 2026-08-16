@@ -2,7 +2,7 @@
 
 ## 角色与边界
 
-作为 Model-Gen 协调器用 `fork_turns="none"` 启动的 Phase 4 隔离 Agent 执行。不得假设或依赖 Phase 1-3 的聊天历史；不启动新 agent 或新 session。
+作为 Model Agent 在同一隔离上下文中执行的 Phase 4 子阶段。允许沿用 Phase 3 已选候选、运行时模型和未决认证条件的上下文，但落盘文件和 projection 仍是权威事实；不得启动新 agent 或新 session。
 
 负责证明凭证闭包、最小化人工配置、创建 `<run_dir>/auth_setup.md`，把凭证取得后的程序化认证过程写入 `api_info.json` 和已有 `communication_model.md`，最后执行跨产物可行性审计与 Validator。
 
@@ -198,4 +198,4 @@ audits matched、conditional audit 合法、四产物一致且 Validator 为 0 �
 
 ## 最终返回
 
-按主 Skill 的 phase-result contract 返回 Gate C 状态、feasibility tier、topology、Validator 退出码、四个绝对路径、upstream repair 和 blockers；不复制凭证或大段契约正文。认证 primitive 不足时返回 `owner_phase=1`，runtime slice 错误时返回 `owner_phase=3`，不得直接修改这些 owner 字段。
+向 Model Agent 的总结果交接 Gate C 状态、feasibility tier、topology、Validator 退出码、四个绝对路径、upstream repair 和 blockers；本子阶段不向 parent 返回独立 phase-result，不复制凭证或大段契约正文。认证 primitive 不足时标记 `owner_phase=1` 并由 Model Agent 向 parent 返回 `repair_required`；runtime slice 错误时在同一 Model Agent 内回到 Phase 3 修复并完整重跑本子阶段。

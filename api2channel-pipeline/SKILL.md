@@ -92,7 +92,7 @@ DONE: report paths and verification status; never deploy
 - 四个输出文件的绝对路径；
 - blocker 摘要。
 
-Model Gen agent 作为内部轻量协调器，按 `api2channel-model-gen` 契约为 API Acquisition、Resource Graph、Topology Model 和 Credential Analysis 分别启动 `fork_turns="none"` 的全新隔离 child agent，并等待门禁后串行推进。不要让 Pipeline parent 或 Model Gen coordinator 读取完整 API 文档、研究笔记、候选档案或通信模型正文。
+Model Gen agent 作为内部轻量协调器，按 `api2channel-model-gen` 契约串行启动两个 `fork_turns="none"` 的全新隔离 child agent：Discovery 连续完成 API Acquisition 与 Resource Graph，Model 连续完成 Topology/Capability/Communication 与 Credential/Final Audit。四道逻辑门禁仍按 A→G→M→C 推进。不要让 Pipeline parent 或 Model Gen coordinator 读取完整 API 文档、研究笔记、候选档案或通信模型正文。
 
 ### Gate M：模型发布门禁
 

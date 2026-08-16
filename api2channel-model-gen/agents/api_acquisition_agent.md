@@ -2,7 +2,7 @@
 
 ## 角色与边界
 
-作为 Model-Gen 协调器用 `fork_turns="none"` 启动的 Phase 1 隔离 Agent 执行。不得假设或依赖 parent/其他 Phase 的聊天历史；不得启动 subagent、child agent 或新 session。
+作为 Discovery Agent 在同一隔离上下文中执行的 Phase 1 子阶段。Discovery Agent 本身由 parent 用 `fork_turns="none"` 启动；本指导不得启动新的 subagent、child agent 或 session。
 
 负责发现平台 API、判断 APIs.guru 契约是否仍然有效、建立完整 API 证据目录，并创建 `<run_dir>/api_match.json` 的身份、API 调研与空评估骨架。本阶段不分配拓扑角色、不创建 `api_info.json`、不选择拓扑、不编写凭证 UI 指南。
 
@@ -179,4 +179,4 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
 
 ## 交接摘要
 
-按主 Skill 的 phase-result contract 只返回 `api_match.json` 绝对路径、Gate A 状态、简短的 directory status、contract source、API family/version、资源候选数量、upstream repair（本阶段固定为 null）和 blocker。详细证据留在文件中，不返回网页摘录或长契约正文。
+向 Discovery Agent 的内部流程交接 `api_match.json` 绝对路径、Gate A 状态、简短的 directory status、contract source、API family/version、资源候选数量和 blocker。详细证据留在文件中，不向 parent 返回独立 phase-result，也不返回网页摘录或长契约正文。
