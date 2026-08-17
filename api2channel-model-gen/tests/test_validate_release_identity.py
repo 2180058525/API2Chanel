@@ -134,6 +134,16 @@ class ReleaseIdentityTests(unittest.TestCase):
         )
         self.assertTrue(self.run_validation(info, match))
 
+    def test_rejects_product_version_as_protocol(self) -> None:
+        info = api_info()
+        info["protocol"] = "YouTubeDataAPIv3"
+        self.assertTrue(self.run_validation(info))
+
+    def test_rejects_non_beacon_listener_name(self) -> None:
+        info = api_info()
+        info["listener_name"] = "YouTubeListener"
+        self.assertTrue(self.run_validation(info))
+
 
 if __name__ == "__main__":
     unittest.main()

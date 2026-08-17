@@ -13,6 +13,21 @@ auth_setup.md           operator 人工取得与配置凭证的说明
 
 `api_match.json` 不进入 Code Gen/Mocking；`auth_setup.md` 不作为运行时代码契约。
 
+## 1.1 Canonical identity naming
+
+Phase 1 必须先定稿并验证以下字段，后续阶段只允许逐字复制：
+
+| 字段 | 规则 | 示例 |
+|---|---|---|
+| `platform` | 产品/API 家族名，可包含官方版本 | `YouTube Data API v3` |
+| `api_version` | 独立保存官方 API 版本 | `v3` |
+| `protocol` | `^[a-z][a-z0-9]*$`；稳定 API namespace；不得带 `vN` 后缀或框架/角色词 | `youtube` |
+| `listener_name` | `^Beacon[A-Za-z0-9]+$`；`Beacon` + PascalCase 服务名 | `BeaconYouTube` |
+
+`protocol` 不是产品展示名、版本串或框架类名；`listener_name` 不是平台对象名。版本只能
+进入 `platform`/`api_version`。Discovery 写入 `api_match.json` 后，Model Agent、`api_info.json`
+和 `communication_model.md` 必须逐字复用这些值。
+
 ## 2. `api_match.json` schema 3.1
 
 顶层字段必须精确为：

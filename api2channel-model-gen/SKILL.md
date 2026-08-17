@@ -32,6 +32,25 @@ description: 从平台名称、官方 API 文档 URL 或文档文本生成 API2C
 
 Markdown 使用简体中文；官方字段名、endpoint、operation key 和产品名保持原样。不得创建额外 phase handoff 文件；阶段状态以精简 Agent 返回值交给协调器，不作为第五个发布产物落盘。
 
+## Phase 0：先定稿 canonical identity
+
+在启动 Discovery Agent 前先按下表解释并确定四个身份字段；不得把产品名、版本号、协议
+namespace 和 Listener 类名混用：
+
+| 字段 | 取名标准 | YouTube Data API v3 示例 |
+|---|---|---|
+| `platform` | 面向人的产品/API 家族名；可包含官方版本 | `YouTube Data API v3` |
+| `api_version` | 官方 API 版本字段，独立保存版本 | `v3` |
+| `protocol` | 稳定的小写 API namespace，匹配 `^[a-z][a-z0-9]*$`；禁止空格、连字符、`vN` 后缀，以及 `adaptix`、`beacon`、`listener`、`connector`、`channel`、`c2` 等框架/角色词 | `youtube` |
+| `listener_name` | `Beacon` 前缀加字母数字 PascalCase 服务名，匹配 `^Beacon[A-Za-z0-9]+$`；禁止空格、连字符和下划线 | `BeaconYouTube` |
+
+Discovery 在 Phase 1 将这四个值写入 `api_match.json` 并锁定；Model Agent 必须逐字复制
+`platform`、`protocol`、`listener_name`，不得重新命名。版本信息只能进入 `platform`/`api_version`，
+不能拼进 `protocol`；`protocol` 也不能使用 `Beacon...` 或其他框架身份名。
+
+Phase 1 完成后立即运行 `python scripts/validate_api_match.py <run_dir>/api_match.json`；
+身份格式错误必须在 Gate A 阶段回退 Phase 1，不能等到最终 `api_info.json` 才发现。
+
 ## Process Agent Team
 
 每一行对应一个真实的隔离执行主体。协调器只读取两份入口指导并向 Agent 传递用户输入摘要、绝对 `skill_dir`、绝对 `run_dir`、入口指导文件路径和可选修复请求；禁止复制上游文件正文到 prompt。
@@ -64,6 +83,15 @@ Discovery Agent 在同一上下文中依次完整读取并执行 [`agents/api_ac
 7. 协调器只读取精简 Agent 结果、文件存在性和 Validator 退出码，不加载完整 API 文档、研究归档或通信模型正文。
 8. 如果当前运行环境不能创建 `fork_turns="none"` 的新 Agent，返回 `blocked`；禁止静默退回 parent 共享上下文执行。
 
+## 协调器低频等待规则
+
+1. 先用一次独立的文件命令创建并确认 `run_dir`，再直接调用协作层的 `spawn_agent`。禁止把 `spawn_agent`、`wait_agent` 包在 `functions.exec`/脚本单元中，也禁止与 `exec_command`、`update_plan` 组合成同一次工具调用。
+2. 每个 Agent 的每次 attempt 只调用一次 `spawn_agent`，并严格使用当前工具声明的参数。只有收到明确的 spawn error，且一次只读 agent-list 检查确认没有对应 live agent 后，才允许重试；禁止用第二种参数格式试探性重复启动。
+3. 启动后直接使用协作层原生终态等待。支持时使用 `wait_agent(timeout_ms=600000)` 或运行时允许的最长安全 timeout；禁止固定 30 秒轮询，禁止通过 `functions.wait` 反复恢复仍在运行的 `exec` 单元。
+4. timeout 或非终态进度更新只表示 Agent 仍在运行：不要读取 `run_dir`、不要更新计划、不要生成阶段总结、不要重新 spawn；直接对同一 Agent 继续终态等待。仅用户明确询问状态时才转述一条精简进度。
+5. 只有收到 `pass`、`repair_required`、`infeasible` 或 `blocked` 终态后，协调器才恢复流程；一次性读取 agent-result，并用一个批量只读命令检查预期文件、Gate 摘要和 Validator 退出码。
+6. Parent 的计划更新最多发生在 intake、Discovery 终态和 Model 终态三个边界，不为等待 timeout、commentary 或单个工具完成重复更新。
+
 用户直接提供大段文档文本时，协调器先把原文保存到工作区外的任务临时文件，只向 Phase 1
 传递该绝对路径，并在 Model-Gen 结束后删除临时文件。短平台名和 URL 可直接放入
 `platform_input`；不得把大段文档正文复制进 Agent prompt。
@@ -84,6 +112,7 @@ allowed_inputs:
 repair_request: <none or compact owner/field/evidence summary>
 
 Run the agent's subphases sequentially in one context, do not spawn child agents, obey field ownership, and return only the agent-result contract.
+Do not send periodic heartbeat or progress messages to the parent; return one terminal agent-result unless user input is required.
 ```
 
 Agent 必须返回：
@@ -198,11 +227,14 @@ python scripts/validate_scope_coverage.py <run_dir>/api_info.json
 
 Phase 4 必须发布 `auth.scope_mode`。默认/有 scope 的平台使用 `required`：把最终所需
 scope 写入 `auth.scopes`，在 `auth.scope_hierarchy` 上做向下闭包后覆盖全部
-`selected_apis`。只有当前官方认证文档明确证明该 API 家族不使用 authorization scope
-时才使用 `not_applicable`：`auth.scopes=[]`、`auth.scope_hierarchy=[]`，平台级原因与直接
-官方证据 URL 非空，每个 selected operation 使用 `scope_requirement=not_applicable`、
-`required_scopes=[]` 和直接官方 `scope_evidence_url`。缺少 scope 文档、无法确认或只看到
-权限描述不是 `not_applicable` 证据，必须保持 blocker。发布前运行
+`selected_apis`。只有当前官方认证文档与完整 operation/认证契约通过多项直接事实共同证明
+该 API 家族采用非 scope 的 key/session-key 授权时才使用 `not_applicable`。允许受控语义
+推理：例如认证只暴露 API key/session key、没有授权/consent/token-scope primitive，且
+官方 operation 契约显示同一 key 覆盖所选调用；必须在 reason 中记录 `inference_basis`
+与直接官方 URL，不能只凭“没有搜到 scope”或字段名猜测。此时 `auth.scopes=[]`、
+`auth.scope_hierarchy=[]`，每个 selected operation 使用 `scope_requirement=not_applicable`、
+`required_scopes=[]` 和直接官方 `scope_evidence_url`。存在合理的相反解释时保持
+unknown/blocker。发布前运行
 `validate_scope_coverage.py`，退出码非零禁止发布。
 
 ## 字段写入边界
@@ -228,10 +260,13 @@ scope 写入 `auth.scopes`，在 `auth.scope_hierarchy` 上做向下闭包后覆
 - `api_match.analysis.directory_status` 与唯一 `contract_source` 合法；
 - 官网完成当前版本和关键语义复核；
 - API 家族、版本、完整 endpoint index、资源候选和 operation 详细契约可追溯；
-- 每个候选 operation 已采集官方 OR 语义 `required_scopes`，或在官方明确无 scope 时记录
-  `scope_requirement=not_applicable`、空列表与直接证据 URL；未知不能冒充不适用；
+- 每个候选 operation 已采集官方 OR 语义 `required_scopes`，或由直接官方认证/operation
+  事实经过受控推理确认无 scope 后记录 `scope_requirement=not_applicable`、空列表与直接
+  证据 URL；不能只凭缺少关键词、字段名或单一示例推理；
   `api_match.analysis.authentication_primitives.scope_hierarchy` 覆盖边有官方证据且无环；
-- 每个时间字段都记录表示法、精确单位、时区、边界语义和官方证据；禁止只写无单位的 `timestamp`；
+- 每个时间字段都记录表示法、精确单位、时区、边界语义和证据。单位可由多个一致的直接
+  官方事实（例如示例差值与官方 duration 选项、epoch 形态）唯一推出，但必须记录
+  `evidence_level=inferred`、推理依据和 probe 义务；禁止只靠字段名或位数猜测；
 - 不使用 `source_id/source_ids`，只保存直接 URL。
 
 ### Gate G：全量资源图完整
@@ -277,11 +312,16 @@ scope 写入 `auth.scopes`，在 `auth.scope_hierarchy` 上做向下闭包后覆
 - 只允许零个或一个 credential set；
 - 真实 AgentID 与平台 resource ID 分离；
 - 完整 pagination，不猜 page size；
-- 时间值禁止靠字段名或位数隐式猜单位；平台返回单位、内部持久单位、请求单位及其转换必须逐项声明，所有 start/end、min/max、created/expires 关系必须在统一单位与时区下验证后再发请求；
+- 时间值禁止只靠字段名或位数隐式猜单位；可依据多个一致的直接事实作出唯一、可审计的
+  受控推理（如 epoch 形态与 duration 差值），并声明平台返回单位、内部持久单位、请求
+  单位、转换、推理依据和 probe 义务；所有 start/end、min/max、created/expires 关系必须
+  在统一单位与时区下验证后再发请求；
 - capacity-derived chunking，不硬编码任意分片；单 Carrier 安全原始容量至少 10240 字节，满足其他硬条件后优先选择容量更大的正文/media/blob surface；
 - Rate 吞吐率只在官方事实或可复核实测明确证明 sustainable throughput 严格低于
   1 round trip/minute 时作为 Rate 硬阻断；官方未公开数值限制本身必须进入
-  `test_required`，不得冒充不可行；
+  `test_required`，不得冒充不可行，也不得在 Phase 1 作为 Gate A blocker；
+- KB/MB 等容量标称存在换算歧义时，只要保守下界已明显超过 10240 raw bytes，就记录下界
+  与 probe 义务，不得仅因十进制/二进制约定未写明而阻塞；
 - 先正向识别 Carrier 候选，再严格校验；非候选零副作用；
 - 在当前 Listener 进程内完成验证、上层交付和 in-memory delivery record 后才能 ACK；
 - 物理 ACK 失败时保留有界的本次进程 cleanup intent；
@@ -291,8 +331,9 @@ scope 写入 `auth.scopes`，在 `auth.scope_hierarchy` 上做向下闭包后覆
 - 只有缺少 primitive、限制矛盾、scope 不安全、failure mode 无界、mandatory test 失败，
   或已明确证明 Rate 吞吐率低于 1 round trip/minute 时才判定 infeasible。
 - 授权范围必须闭合：`required` 模式下全部 selected operations 的 `required_scopes` 被
-  `effective(auth.scopes)` 覆盖；`not_applicable` 模式下必须由当前官方认证文档逐层证明
-  平台与所选 operation 均不使用 scope。未知关系不得假设覆盖或不适用。
+  `effective(auth.scopes)` 覆盖；`not_applicable` 模式下必须由直接官方认证/operation
+  事实及记录完整的受控推理证明平台与所选 operation 均不使用 scope。未知关系不得假设
+  覆盖或不适用，但“文档没有逐字写 no scope”本身不等于未知。
 
 ## 回退规则
 

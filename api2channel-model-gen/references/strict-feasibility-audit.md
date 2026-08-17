@@ -26,8 +26,11 @@
 ```
 
 审计状态允许 `matched`、`test_required`、`unknown`、`unmatched`。
-`matched` 要求 `unknowns` 为空。`test_required` 仅用于官方未规定的运行时一致性
-行为，或容量仅有达到硬下限的可信 secondary lower-bound evidence 时，且必须具有非空 `bounded_mitigations` 与 `test_obligations`。
+`matched` 要求 `unknowns` 为空。`test_required` 用于官方未规定的运行时一致性行为、
+多个直接事实已唯一支持但仍需 probe 的语义推理，或容量仅有达到硬下限的可信
+secondary lower-bound evidence；必须具有非空 `bounded_mitigations` 与
+`test_obligations`。单纯缺少一条逐字声明不等于 unknown，若仍存在合理替代解释才保留
+unknown。
 
 以下六项仍为硬门槛，必须 `matched`：
 
@@ -65,9 +68,11 @@ endpoint 接受的完整认证请求。证明 token provenance、签发 client�
 **scope 模式是 `authentication_closure` 的强制检查项**：`auth.scope_mode=required`
 （默认）时，每个 operation 的官方 OR 语义 `required_scopes` 必须与
 `effective(auth.scopes)` 有交集；向下闭包只使用有官方证据、无环的层级边。
-`auth.scope_mode=not_applicable` 只在当前官方认证文档明确证明该 API 家族不使用
-authorization scope 时成立，并要求平台级 reason/evidence、operation 级声明/evidence
-闭合且所有 scope 数组为空。未找到文档、权限说明、API key/PAT 名称本身都不证明不适用。
+`auth.scope_mode=not_applicable` 在当前官方认证文档与 operation 契约通过多项直接事实
+共同证明该 API 家族采用非 scope 的 key/session-key 授权时成立；允许受控推理，但必须
+在平台级 reason 中记录 `inference_basis`，并要求平台级 reason/evidence、operation 级
+声明/evidence 闭合且所有 scope 数组为空。仅未找到文档、单独的权限说明或单独的 API
+key/PAT 名称不证明不适用；存在合理替代解释时保持 unknown。
 任一模式校验失败则 `authentication_closure=unmatched`；Validator 非零禁止发布。
 
 `api_info.json.credential_model` 必须记录：
@@ -98,8 +103,8 @@ authorization scope 时成立，并要求平台级 reason/evidence、operation �
 - 权限、scope、资源归属和 plain HTTP 可实现性。
 
 其中权限/scope 项必须与 `auth.scope_mode` 一致：`required` 使用官方授权矩阵并验证
-闭包覆盖；`not_applicable` 使用直接官方无-scope 证据。缺证据或模式冲突时
-`api_contract_closure` 不得为 `matched`。
+闭包覆盖；`not_applicable` 使用直接官方无-scope 事实及记录完整的受控推理。缺证据、
+存在合理替代解释或模式冲突时 `api_contract_closure` 不得为 `matched`。
 
 分别建模 `write_accepted` 和 `discovery_visible`。对
 `create → list/search/discovery → get/verify` 链记录：

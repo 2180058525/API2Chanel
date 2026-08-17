@@ -18,7 +18,7 @@
 
 创建 schema 3.1 的 `api_match.json`，写入：
 
-- 平台、唯一 canonical `protocol`、唯一 `listener_name`、API version 和 base URLs；`protocol`/`listener_name` 必须在本阶段按 output contract 定稿，不把多个候选留给下游重新命名；
+- 平台、唯一 canonical `protocol`、唯一 `listener_name`、API version 和 base URLs。命名必须在本阶段定稿：`platform` 是产品/API 家族名，`api_version` 单独保存官方版本，`protocol` 是匹配 `^[a-z][a-z0-9]*$` 的稳定小写 API namespace（不得带 `vN` 后缀或框架/角色词），`listener_name` 是匹配 `^Beacon[A-Za-z0-9]+$` 的 `Beacon` 加 PascalCase 服务名；例如 YouTube Data API v3 使用 `platform=YouTube Data API v3`、`api_version=v3`、`protocol=youtube`、`listener_name=BeaconYouTube`。不把多个候选留给下游重新命名；
 - `analysis.discovery`；
 - `analysis.sources`；
 - `analysis.resource_catalog_coverage`；
@@ -60,7 +60,9 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
 
 有界抽样只用于确认 spec 是否当前；任何被后续资源图、模型、认证、分页、容量、ACK、恢复或清理实际使用的事实都必须展开到官方可验证的精确字段。
 
-官方 example 只能证明示例形态，不能证明 minimum、maximum、required 或 nullable。未知事实写为 `unknown`，不得猜测。
+官方 example 不能单独证明 minimum、maximum、required 或 nullable。未知事实写为 `unknown`；
+但多个相互一致的直接官方事实可以支持唯一、可审计的受控语义推理，必须记录推理依据、
+证据 URL 和必要的 probe 义务，不能把这种推理等同于无依据猜测。
 
 容量是唯一允许使用 secondary evidence 补充的事实类别。非官方资料必须标记 `secondary_lower_bound`、保留 URL/访问日期/适用版本并形成真实平台验证义务；它不能覆盖官方 operation 或 schema。一个被证明支持 100 MiB 单文件的接口，其候选容量下界至少为 100 MiB，即使资料没有声称这是最大值。
 
@@ -105,7 +107,11 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
 
 - method、path、base URL、API version；
 - headers、path/query 参数、content type 和 body schema；
-- 所有日期/时间/持续时间字段的表示法、精确单位、时区、包含/排除边界、默认值以及 start/end 或 min/max 的平台拒绝条件；`timestamp` 不是合法的完整类型说明，必须写成例如 Unix epoch milliseconds、Unix epoch seconds 或 RFC3339 with offset；
+- 所有日期/时间/持续时间字段的表示法、精确单位、时区、包含/排除边界、默认值以及
+  start/end 或 min/max 的平台拒绝条件；`timestamp` 不是合法的完整类型说明，必须写成
+  例如 Unix epoch milliseconds、Unix epoch seconds 或 RFC3339 with offset。若单位不能从
+  单一声明获得，可由多个一致的官方示例、duration 选项或字段关系唯一推出，但必须标记
+  `evidence_level=inferred` 并形成 probe 义务；
 - required、conditional-required、writable、read-only、nullable；
 - 所有成功状态码、响应嵌套和后续可能消费的字段；
 - 对 stable ID、parent/scope 等关键字段明确记录“响应体是否回显”与“来自路径/查询/请求/派生”的事实；响应不回显的字段不得写入候选的响应字段清单，必须标注为路径参数或派生来源；
@@ -114,9 +120,10 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
 - 影响控制流的 401/403/404/409/429/5xx 等错误分类；
 - `required_scopes`：该 endpoint 官方 OR 语义授权 scope 列表（“at least one of the
   following scopes”），每项为 scope 字符串加直接证据 URL。禁止把权限描述当 scope。
-  只有官方认证文档明确说明该 API 不使用 authorization scope 时，记录
-  `scope_requirement=not_applicable`、`required_scopes=[]` 与直接 `scope_evidence_url`；
-  仅仅“没有找到 scope”必须记录 unknown/blocker，不得当作不适用。
+  若官方认证文档与 operation 契约共同表明这是无 scope 的 API-key/session-key 授权，
+  可通过受控推理记录 `scope_requirement=not_applicable`、`required_scopes=[]` 与直接
+  `scope_evidence_url`，并写入 `inference_basis`；仅仅“没有找到 scope”仍必须记录
+  unknown/blocker，不得当作不适用。
 
 #### Scope 层级采集
 
@@ -163,12 +170,15 @@ Tags 只是候选分组，不是资源对象。资源候选必须根据 path、r
 - APIs.guru 查询真实执行，或已记录明确不可用/未命中；
 - 官网已完成时效性判断并选定唯一 `contract_source`；
 - API 家族、版本和全部 endpoint 枚举范围明确；
-- 每个可能被模型使用的 operation 已采集官方 OR 语义 `required_scopes`，或由当前官方
-  认证文档证明 `scope_requirement=not_applicable`；层级边有证据且无环，未知保留 blocker；
+- 每个可能被模型使用的 operation 已采集官方 OR 语义 `required_scopes`，或由直接官方
+  认证/operation 事实经过受控推理确认 `scope_requirement=not_applicable`；层级边有证据
+  且无环，真正存在合理替代解释的未知才保留 blocker；
 - 全部一等资源候选可从 operation index 追溯；
 - create/list/get、认证、pagination、ACK 和 capacity 的候选 primitive 有详细契约或明确 unknown；所有 payload surface 均已枚举，至少有一个候选的可证明安全原始容量达到 10240 字节，或明确记录当前不可行 blocker；
 - `api_match.json` 是有效的 schema 3.1 JSON，所有证据使用直接 URL，不使用 `source_id/source_ids`。
-- 候选 operation 中出现的时间字段均有官方单位与格式证据；无法确认时保留 blocker，禁止把不同单位字段视为可直接复制。
+- `python scripts/validate_api_match.py <run_dir>/api_match.json` 已在 Phase 1 运行；身份格式错误必须在 Gate A 阶段修复。
+- 候选 operation 中出现的时间字段均有官方单位与格式证据，或有多个一致直接事实支持的
+  受控推理；无法唯一确认时保留 blocker，禁止把不同单位字段视为可直接复制。
 
 ## 失败与回退
 

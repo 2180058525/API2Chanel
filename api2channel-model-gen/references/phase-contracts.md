@@ -6,6 +6,8 @@
 
 协调器只传递绝对路径、短输入元数据和可选 repair request；Agent 读取自己的入口指导、两个子阶段指导和声明的输入产物。同一时刻只允许一个 Agent 写 `run_dir`。Agent 返回只包含 agent、attempt、status、completed phases、四个 gate 状态、artifact paths、upstream repair 和 blockers，不创建第五个发布产物。
 
+协调器必须直接调用协作层的 spawn/wait 工具，不得把它们嵌套在 `functions.exec` 中。每个 attempt 只 spawn 一次；随后使用 `wait_agent(timeout_ms=600000)` 或运行时允许的最长安全 timeout 等待终态，禁止30秒固定轮询。timeout 或中间进度不触发文件扫描、计划更新、总结或重启；只有终态结果才允许推进 Gate 或执行回退。
+
 ## Phase 1：API Acquisition
 
 创建 schema 3.1 的 `api_match.json`：

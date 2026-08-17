@@ -29,7 +29,7 @@
 3. `empirical_probe`：对目标 API 做过有界、可清理、hash round-trip 的实测；
 4. `secondary_lower_bound`：可信非官方文档、SDK issue、社区实测或供应商支持答复给出的可复核下界。
 
-非官方资料具有参考价值，但只能补充容量候选和下界，不能覆盖官方 endpoint、schema、权限或认证事实。若资料证明单文件成功支持 100 MiB，即使没有明确“最大 100 MiB”，也必须记录 `lower_bound_bytes >= 104857600`，不能把容量写成 unknown 或退回 90 字节字段。不得把下界误写成精确上限。
+非官方资料具有参考价值，但只能补充容量候选和下界，不能覆盖官方 endpoint、schema、权限或认证事实。若资料证明单文件成功支持 100 MiB，即使没有明确“最大 100 MiB”，也必须记录 `lower_bound_bytes >= 104857600`，不能把容量写成 unknown 或退回 90 字节字段。KB/MB 等产品标称的十进制/二进制换算若不影响下界超过 10240 raw bytes，不得单独造成 blocker；记录保守下界和 probe 义务即可。不得把下界误写成精确上限。
 
 只有 secondary evidence 时允许进入 `test_required_feasible`，但必须附带真实平台容量验证义务；不得声称 `proven_feasible`。
 

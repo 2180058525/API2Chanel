@@ -13,6 +13,8 @@
 5. 同一 owner/field/evidence 在一次内部修复后再次失败时返回 `blocked`，禁止无界循环。
 6. 只返回下述 agent-result；不要返回候选档案、通信模型正文或凭证内容。
 
+除非遇到必须由用户授权或补充输入的阻塞，不要调用 `send_message`，不要向 parent 发送周期性进度或 heartbeat。过程性 commentary 留在本 Agent；完成 Phase 3→4 后一次性返回终态 Agent Result。
+
 ## 写入范围
 
 遵守 Phase 3、4 字段 owner 矩阵。不得修改 Discovery Agent 拥有的资源图或 API operation 事实；Phase 4 仅可按凭证指导补写授权验证与 bootstrap 字段。

@@ -41,11 +41,13 @@
 
 **scope 模式与收敛（本流程的强制输出）**：写入 `auth.scope_mode`。默认使用
 `required`，按 Phase 1 的 `required_scopes` 与 `scope_hierarchy` 计算向下闭包并选择覆盖
-全部 selected operations 的最小 `auth.scopes`。只有 Phase 1 保存了当前官方认证文档对
-“不使用 authorization scope”的直接证据，且每个 selected operation 都显式声明
-`scope_requirement=not_applicable` 时，才使用 `not_applicable`；此时平台级 reason/evidence
-非空，`auth.scopes=[]`、`auth.scope_hierarchy=[]`，不得生成授权 URL 或 token scope 校验。
-“文档没写/没找到”仍是 unknown/blocker，不得降级为 `not_applicable`。
+全部 selected operations 的最小 `auth.scopes`。若 Phase 1 的官方认证文档与 operation
+契约共同表明这是无 scope 的 API-key/session-key 授权，可基于多项直接事实作受控推理，
+并在 `inference_basis` 中列出依据后使用 `not_applicable`；每个 selected operation 都
+必须显式声明 `scope_requirement=not_applicable`。此时平台级 reason/evidence 非空，
+`auth.scopes=[]`、`auth.scope_hierarchy=[]`，不得生成授权 URL 或 token scope 校验。
+仅“文档没写/没找到”仍是 unknown/blocker；如果存在合理的 scope/权限替代解释，不得
+降级为 `not_applicable`。
 
 只允许零个或一个 credential set。Listener 与 Agent 不得要求独立、per-agent 或互不兼容的凭证。若平台 primitive 无法满足此约束，记录 hard blocker。
 

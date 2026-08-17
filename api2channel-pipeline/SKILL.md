@@ -94,6 +94,8 @@ DONE: report paths and verification status; never deploy
 
 Model Gen agent 作为内部轻量协调器，按 `api2channel-model-gen` 契约串行启动两个 `fork_turns="none"` 的全新隔离 child agent：Discovery 连续完成 API Acquisition 与 Resource Graph，Model 连续完成 Topology/Capability/Communication 与 Credential/Final Audit。四道逻辑门禁仍按 A→G→M→C 推进。不要让 Pipeline parent 或 Model Gen coordinator 读取完整 API 文档、研究笔记、候选档案或通信模型正文。
 
+Model Gen coordinator 必须直接调用协作层原生 `spawn_agent`/`wait_agent`，不得嵌套在 `functions.exec`；每个 attempt 只 spawn 一次，并以 `wait_agent(timeout_ms=600000)` 或最长安全 timeout 等待终态。禁止30秒固定轮询；timeout 或中间进度不得触发产物扫描、计划更新或重复 spawn。
+
 ### Gate M：模型发布门禁
 
 仅当以下条件同时满足时进入 Phase 2：

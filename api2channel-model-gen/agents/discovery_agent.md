@@ -12,6 +12,8 @@
 4. 检查 Gate G。若发现 Phase 1 owner 字段有缺陷，在本 Agent 内回到 Phase 1 修复，然后完整重跑 Phase 2；同一 owner/field/evidence 再次失败时返回 `blocked`。
 5. 只返回下述 agent-result；不要返回网页摘录、operation catalog 或资源图正文。
 
+除非遇到必须由用户授权或补充输入的阻塞，不要调用 `send_message`，不要向 parent 发送周期性进度或 heartbeat。过程性 commentary 留在本 Agent；完成 Phase 1→2 后一次性返回终态 Agent Result。
+
 ## 写入范围
 
 仅创建和更新 `api_match.json` 中 Phase 1、2 所有字段。不得创建 `api_info.json`、`communication_model.md` 或 `auth_setup.md`，不得运行拓扑 Matcher 或选择候选。

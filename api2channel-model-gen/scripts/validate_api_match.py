@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import re
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,16 @@ from select_channel import normalize_profile, select
 
 
 SCHEMA_VERSION = "3.1"
+PROTOCOL_PATTERN = re.compile(r"^[a-z][a-z0-9]*$")
+LISTENER_NAME_PATTERN = re.compile(r"^Beacon[A-Za-z0-9]+$")
+FORBIDDEN_PROTOCOL_TERMS = (
+    "adaptix",
+    "beacon",
+    "listener",
+    "connector",
+    "channel",
+    "c2",
+)
 TOP_LEVEL_FIELDS = {
     "schema_version",
     "platform",
@@ -243,6 +254,18 @@ def validate(data: dict[str, Any], templates: dict[str, Any]) -> list[str]:
     for field in ("protocol", "listener_name", "api_version"):
         if not nonempty_string(data.get(field)):
             errors.append(f"{field} must be a non-empty string")
+    protocol = data.get("protocol")
+    if isinstance(protocol, str) and protocol:
+        if not PROTOCOL_PATTERN.fullmatch(protocol):
+            errors.append("protocol must match ^[a-z][a-z0-9]*$")
+        if any(term in protocol for term in FORBIDDEN_PROTOCOL_TERMS):
+            errors.append("protocol contains a forbidden framework/role term")
+        if re.search(r"v[0-9]+$", protocol):
+            errors.append("protocol must not use a version suffix without a documented incompatibility")
+    listener_name = data.get("listener_name")
+    if isinstance(listener_name, str) and listener_name:
+        if not LISTENER_NAME_PATTERN.fullmatch(listener_name):
+            errors.append("listener_name must match ^Beacon[A-Za-z0-9]+$")
     if not isinstance(data.get("base_urls"), list) or not all(
         nonempty_string(item) for item in data.get("base_urls", [])
     ):

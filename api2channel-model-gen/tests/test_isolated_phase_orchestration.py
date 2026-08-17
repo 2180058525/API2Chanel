@@ -28,10 +28,19 @@ class IsolatedPhaseOrchestrationTests(unittest.TestCase):
                 self.assertIn('fork_turns="none"', guidance)
                 self.assertIn("不得启动", guidance)
                 self.assertIn("## Agent Result", guidance)
+                self.assertIn("不要向 parent 发送周期性进度或 heartbeat", guidance)
 
         skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("agents/discovery_agent.md", skill)
         self.assertIn("agents/model_agent.md", skill)
+
+    def test_parent_uses_low_frequency_terminal_waits(self) -> None:
+        skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("wait_agent(timeout_ms=600000)", skill)
+        self.assertIn("禁止固定 30 秒轮询", skill)
+        self.assertIn("禁止把 `spawn_agent`、`wait_agent` 包在 `functions.exec`", skill)
+        self.assertIn("每个 Agent 的每次 attempt 只调用一次 `spawn_agent`", skill)
+        self.assertIn("只有收到 `pass`、`repair_required`、`infeasible` 或 `blocked` 终态", skill)
 
     def test_phase_guidance_is_internal_to_two_agents(self) -> None:
         phase_files = (
@@ -60,6 +69,9 @@ class IsolatedPhaseOrchestrationTests(unittest.TestCase):
         self.assertIn("Discovery", model_agent)
         self.assertIn("Model", model_agent)
         self.assertIn("并先创建 `api_match.json`", model_agent)
+        self.assertIn("wait_agent(timeout_ms=600000)", pipeline)
+        self.assertIn("不得将它们包在 `functions.exec`", model_agent)
+        self.assertIn("禁止30秒固定轮询", model_agent)
         self.assertNotIn("四个独立执行上下文", model_agent)
 
 
