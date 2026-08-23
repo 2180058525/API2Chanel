@@ -12,7 +12,7 @@ description: 从平台名称、官方 API 文档 URL 或文档文本生成 API2C
 - 允许调用本地 `openapi-directory` MCP、搜索当前官方 API 文档、读取官方 SDK/schema；
 - 允许创建并验证四个模型产物，运行 bundled matcher/validator；
 - 必须先后启动两个隔离 Agent：Discovery Agent 执行 Phase 1→2，Model Agent 执行 Phase 3→4；两次调用都使用 `fork_turns="none"`；
-- 同一时刻只允许一个 Agent 写入 `run_dir`；两个 Agent 都禁止再启动 child agent 或新 session；
+- 同一时刻只允许一个 Agent 写入 `run_dir`；两个 Agent 都禁止再启动 child agent 或新 session；都不准访问run_dir下除了自己生成的文件以外的任何文件，不准访问下面其他运行实例；
 - 禁止生成 Listener/Connector 源码；
 - 禁止运行 Go/C++ 编译、mock e2e、部署或写入 AdaptixC2 源码树；
 - 即使不可行也必须生成四个文件，并保留真实 blockers。
